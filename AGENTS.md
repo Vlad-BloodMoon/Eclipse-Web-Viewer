@@ -14,6 +14,6 @@ WebGPU/WASM et traitements sur le poste client. Pas de rendu distant ou streamin
 2. Lire l'implémentation et les sources de référence appropriées ; tester et mesurer.
 3. Assurer version, compteurs, tests, documentation et notices cohérents.
 4. Mettre à jour TODO.md (statuts, résultats, versions/commit/run, limitations, retour terrain ou attente, prochaine étape). Ne jamais déclarer une fonctionnalité complète sur le seul fait qu'elle compile.
-5. Pour une nouvelle version, vérifier la compilation Windows et l'artifact correspondant au commit ; fournir le lien exact au mainteneur. Signaler les limites et toute décision non validée.
+5. Respecter la cadence de livraison définie dans TODO.md : commits et CI intermédiaires internes, pas de test utilisateur à chaque correction. Prochaine livraison groupée après les lots géométrie, matériaux et environnement ; Alpha 12 facultative. Avant livraison vérifiée, vérifier les critères de validation du jalon, compilation Windows et artifact du bon commit ; fournir alors le lien exact. Signaler les limites et toute décision non validée. Si une validation réelle est indispensable avant le jalon, justifier le blocage et ne demander qu'une intervention ciblée.
 
 Les documents de référence sont maintenus en priorité dans le dépôt pour être accessibles depuis un nouveau chat.
