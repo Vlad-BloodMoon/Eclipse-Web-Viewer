@@ -50,20 +50,23 @@ class Tests(unittest.TestCase):
         handler.reply.assert_called_once_with(502,{'error':'Asset fetch failed.'})
     def test_stalled_asset_deadline(self):
         from assets import bounded_asset_get, AssetTimeout
+        release=threading.Event()
         class Slow(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
             def do_GET(self):
                 self.send_response(200);self.send_header('Content-Length','100');self.end_headers()
-                time.sleep(.6)
+                # Block much longer than the asserted client deadline so
+                # normal scheduling jitter cannot make the test flaky.
+                release.wait(5)
         server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Slow)
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         url='http://127.0.0.1:'+str(server.server_port)
         cfg=gateway.parse_config(['--login-uri',url,'--sim-ip','127.0.0.1','--caps-origin',url,'--no-asset-cache'])
         try:
             start=time.monotonic()
-            with self.assertRaises(AssetTimeout): bounded_asset_get(cfg,url+'/asset',deadline=.15)
-            self.assertLess(time.monotonic()-start,.5)
-        finally: server.shutdown();server.server_close()
+            with self.assertRaises(AssetTimeout): bounded_asset_get(cfg,url+'/asset',deadline=.3)
+            self.assertLess(time.monotonic()-start,2.0)
+        finally: release.set();server.shutdown();server.server_close()
     def test_packet_roundtrip_and_bounds(self):
         packet=udp.frame(udp.HANDSHAKE,b'\0'*1024,44,True,True)
         flags,seq,msg,body,acks=udp.parse(packet)

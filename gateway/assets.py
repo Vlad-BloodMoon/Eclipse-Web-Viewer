@@ -40,20 +40,30 @@ def checked_url(config,url):
         except (ValueError,TypeError): label='invalid origin'
         raise AssetError('Capability origin rejected: '+label+'. Configure --caps-origin only if trusted.') from None
 
-def read_limited(response,limit):
+def read_limited(response,limit,deadline_at=None,sock=None):
     if response.headers.get('Content-Encoding','identity').lower()!='identity':
         raise AssetError('Unexpected compressed HTTP transport.')
     length=response.headers.get('Content-Length')
-    if length is not None and int(length)>limit: raise AssetError('Asset exceeds size limit.')
-    out=bytearray(); end=time.monotonic()+15
+    if length is not None:
+        length=int(length)
+        if length<0 or length>limit: raise AssetError('Asset exceeds size limit.')
+        if length==0:return b''
+    out=bytearray(); end=min(time.monotonic()+15,deadline_at) if deadline_at is not None else time.monotonic()+15
     while True:
-        if time.monotonic()>end: raise AssetError('Asset transfer timed out.')
-        chunk=response.read(min(65536,limit+1-len(out)))
+        remaining=end-time.monotonic()
+        if remaining<=0: raise AssetTimeout('Asset transfer timed out.')
+        if sock is not None and sock.fileno()>=0:
+            # Windows may not interrupt an already-blocked recv on shutdown.
+            # Give every actual read the remaining time as a socket timeout.
+            sock.settimeout(min(7,remaining))
+        read=getattr(response,'read1',response.read) if sock is not None else response.read
+        chunk=read(min(65536,limit+1-len(out)))
         if not chunk:
-            if length is not None and len(out)!=int(length): raise AssetError('Truncated asset response.')
+            if length is not None and len(out)!=length: raise AssetError('Truncated asset response.')
             return bytes(out)
         out.extend(chunk)
         if len(out)>limit: raise AssetError('Asset exceeds size limit.')
+        if length is not None and len(out)==length:return bytes(out)
 
 def bounded_asset_get(config,target,deadline=12):
     """No redirects, no proxy, and an actual deadline even for slow headers
@@ -66,6 +76,8 @@ def bounded_asset_get(config,target,deadline=12):
     try:
         conn.connect()
         sock=conn.sock
+        end=time.monotonic()+deadline
+        sock.settimeout(min(7,deadline))
         def expire():
             expired.set()
             try: sock.shutdown(socket.SHUT_RDWR)
@@ -76,7 +88,7 @@ def bounded_asset_get(config,target,deadline=12):
         with conn.getresponse() as response:
             if response.status not in (200,206):
                 raise urllib.error.HTTPError(target,response.status,'Asset HTTP status',None,None)
-            data=read_limited(response,MAX_ASSET)
+            data=read_limited(response,MAX_ASSET,deadline_at=end,sock=sock)
         if expired.is_set(): raise AssetTimeout('Asset deadline exceeded.')
         return data
     except (AssetError,TimeoutError,ConnectionError,http.client.HTTPException) as exc:
