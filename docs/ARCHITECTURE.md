@@ -10,8 +10,8 @@
 
 ## Milestones
 
-1. **Offline demo** — render a terrain and one prim, with an interactive camera. Rust produces geometry and exports it through WASM; JavaScript owns the browser event loop and initially submits WebGPU commands.
-2. **Portable protocol core** — evaluate the existing Eclipse modules for LLSD, messages, geometry and terrain. Add fixtures and native/WASM tests; keep networking separate from parsing.
+1. **Offline terrain preview** — done: browser-local rendering, real LayerData decoder with synthetic packet fixtures, R32 import, camera. Original demo replaced with decoded terrain; no grid connection.
+2. **Portable protocol core** — evaluate the existing Eclipse modules for LLSD, messages, geometry and terrain. Land terrain decoder and native/WASM tests are in place. Next: LLSD, message framing and prim geometry; keep networking separate from parsing.
 3. **Gateway proof of concept** — secure WebSocket-to-UDP transport and allowlisted grid routing; no GPU or scene processing. Evaluate HTTP/CAPS proxying for browser CORS and HTTPS constraints. Never expose a general-purpose UDP/HTTP proxy. Use bounded queues, quotas, session isolation, authenticated short-lived sessions, origin checks, redacted logs and TLS. Test with a mock simulator before any production access.
 4. **OpenSim test grid** — real login, terrain, prims, movement and chat; measure gateway overhead before any BloodMoon deployment.
 5. **Assets and avatars** — browser-local JPEG2000/mesh decoding, textures, cache, appearance and animation.

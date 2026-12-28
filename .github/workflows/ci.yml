@@ -23,9 +23,8 @@ jobs:
           node scripts/test-math.mjs
       - name: Build static web viewer
         run: bash scripts/build.sh
-      - name: Verify WebAssembly exports
-        run: |
-          node --input-type=module -e 'import { readFile } from "node:fs/promises"; const {instance} = await WebAssembly.instantiate(await readFile("dist/eclipse_core.wasm")); const e=instance.exports; if(e.scene_vertex_count()!==1572 || !e.scene_ptr() || !(e.memory instanceof WebAssembly.Memory)) throw Error("Invalid scene exports"); const vertices=new Float32Array(e.memory.buffer,e.scene_ptr(),e.scene_vertex_count()*6); if(!vertices.every(Number.isFinite)) throw Error("Invalid scene data"); console.log("WASM scene verified");'
+      - name: Verify terrain decoding and browser WASM imports
+        run: node scripts/test-terrain.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: eclipse-web-prototype

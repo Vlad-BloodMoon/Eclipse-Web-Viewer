@@ -1,10 +1,12 @@
 import { multiply, lookAt, perspective } from './math.mjs';
+import { dimensions, loadTerrain, sceneData } from './terrain.mjs';
 
 const canvas = document.querySelector('#scene');
 const status = document.querySelector('#status');
 const reset = document.querySelector('#reset');
 const camera = { yaw: 0.75, pitch: 0.42, distance: 18, target: [0, 0, 0] };
-const initial = () => Object.assign(camera, {yaw:0.75, pitch:0.42, distance:18, target:[0,0,0]});
+let home={distance:18,target:[0,0,0]};
+const initial = () => Object.assign(camera, {yaw:0.75, pitch:0.65, distance:home.distance, target:[...home.target]});
 let alive = true;
 
 async function start() {
@@ -12,16 +14,36 @@ async function start() {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('No compatible WebGPU adapter was found.');
   const device = await adapter.requestDevice();
-  device.lost.then(info => { alive = false; reset.disabled = true; status.textContent = 'GPU device lost: ' + info.message + '. Reload to retry.'; });
-  device.addEventListener('uncapturederror', event => { alive=false; reset.disabled=true; status.textContent = 'WebGPU error: ' + event.error.message; });
+  device.lost.then(info => { alive = false; reset.disabled = true; document.querySelector('#file').disabled=true; document.querySelector('#sample').disabled=true; status.textContent = 'GPU device lost: ' + info.message + '. Reload to retry.'; });
+  device.addEventListener('uncapturederror', event => { alive=false; reset.disabled=true; document.querySelector('#file').disabled=true; document.querySelector('#sample').disabled=true; status.textContent = 'WebGPU error: ' + event.error.message; });
   const result = await fetch('./eclipse_core.wasm');
   if (!result.ok) throw new Error('WebAssembly module missing. Build the project first.');
   const { instance } = await WebAssembly.instantiate(await result.arrayBuffer());
   const core = instance.exports;
-  const count = core.scene_vertex_count();
-  const data = new Float32Array(core.memory.buffer, core.scene_ptr(), count * 6);
-  const buffer = device.createBuffer({size:data.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
-  device.queue.writeBuffer(buffer,0,data);
+  let count=0, buffer, span=64;
+  const input=document.querySelector('#file');
+  const widthInput=document.querySelector('#region-width');
+  const sampleButton=document.querySelector('#sample');
+  function uploadScene(source) {
+    const data=sceneData(core);
+    const next=device.createBuffer({size:data.vertices.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
+    device.queue.writeBuffer(next,0,data.vertices);
+    buffer?.destroy();
+    buffer=next; count=data.count;
+    span=Math.max(data.width,data.height,data.max-data.min);
+    home={distance:span*1.65,target:[0,(data.min+data.max)/2,0]};
+    initial();
+    document.querySelector('#source').textContent=source;
+    document.querySelector('#region').textContent=data.width+' × '+data.height+' m';
+    document.querySelector('#geometry').textContent=(count/3).toLocaleString()+' triangles · Rust/WASM';
+    document.querySelector('#elevation').textContent=data.min.toFixed(1)+' to '+data.max.toFixed(1)+' m';
+  }
+  function showFixture() {
+    if (!core.scene_load_fixture()) throw Error('Protocol fixture decode failed.');
+    uploadScene('Synthetic LayerData protocol fixture');
+    status.textContent='Terrain decoded in the browser. Open an R32 file to view your own region.';
+  }
+  showFixture();
   const uniforms = device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const context = canvas.getContext('webgpu');
   if (!context) throw new Error('Unable to create the WebGPU canvas.');
@@ -51,7 +73,7 @@ async function start() {
   let scheduled=false;
   function draw() {
     scheduled=false;
-    if (!alive) return;
+    if (!alive || !buffer) return;
     const dpr=Math.min(window.devicePixelRatio || 1,2);
     const w=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientWidth*dpr)));
     const h=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientHeight*dpr)));
@@ -61,7 +83,7 @@ async function start() {
     }
     const {yaw,pitch,distance,target}=camera;
     const eye=[target[0]+distance*Math.cos(pitch)*Math.sin(yaw),target[1]+distance*Math.sin(pitch),target[2]+distance*Math.cos(pitch)*Math.cos(yaw)];
-    device.queue.writeBuffer(uniforms,0,multiply(perspective(Math.PI/3,width/height,0.1,100),lookAt(eye,target)));
+    device.queue.writeBuffer(uniforms,0,multiply(perspective(Math.PI/3,width/height,Math.max(0.1,camera.distance/10000),Math.max(1000,camera.distance+span*4)),lookAt(eye,target)));
     const encoder=device.createCommandEncoder();
     const pass=encoder.beginRenderPass({
       colorAttachments:[{view:context.getCurrentTexture().createView(),clearValue:{r:0.075,g:0.105,b:0.16,a:1},loadOp:'clear',storeOp:'store'}],
@@ -76,12 +98,29 @@ async function start() {
   canvas.addEventListener('pointerdown', e=>{if(pointer!==null)return;pointer=e.pointerId;canvas.setPointerCapture(pointer);canvas.focus();});
   canvas.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;camera.yaw-=e.movementX*0.006;camera.pitch=Math.max(0.1,Math.min(1.45,camera.pitch+e.movementY*0.006));invalidate();});
   for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,e=>{if(pointer===e.pointerId)pointer=null;});
-  canvas.addEventListener('wheel',e=>{e.preventDefault();camera.distance=Math.max(4,Math.min(45,camera.distance*Math.exp(e.deltaY*0.001)));invalidate();},{passive:false});
-  canvas.addEventListener('keydown',e=>{const step=0.4;const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
+  canvas.addEventListener('wheel',e=>{e.preventDefault();camera.distance=Math.max(3,Math.min(span*6,camera.distance*Math.exp(e.deltaY*0.001)));invalidate();},{passive:false});
+  canvas.addEventListener('keydown',e=>{const step=Math.max(0.4,camera.distance*0.025);const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
   reset.addEventListener('click',()=>{initial();invalidate();});
   document.querySelector('#gpu').textContent='WebGPU · local GPU';
-  document.querySelector('#geometry').textContent=count/3 + ' triangles · Rust/WASM';
-  status.textContent='Ready. Offline demo scene loaded.';
+  input.disabled=false;
+  sampleButton.disabled=false;
+  widthInput.disabled=false;
+  input.addEventListener('change',async()=>{
+    const file=input.files[0]; if(!file)return;
+    input.disabled=true; sampleButton.disabled=true; widthInput.disabled=true;
+    try {
+      const {width,height}=dimensions(file.size,widthInput.value);
+      status.textContent='Decoding local terrain…';
+      const bytes=await file.arrayBuffer();
+      if(!alive)return;
+      loadTerrain(core,bytes,width,height);
+      uploadScene(file.name);
+      status.textContent='Local R32 terrain loaded. No file was uploaded.';
+      invalidate();
+    } catch(error) { status.textContent=error.message; }
+    finally { input.value=''; if(alive){input.disabled=false; sampleButton.disabled=false; widthInput.disabled=false;} }
+  });
+  sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
   invalidate();
 }

@@ -7,12 +7,12 @@
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <header><div class="brand"><span class="moon" aria-hidden="true"></span><h1>Eclipse <span>Web Viewer</span></h1></div><span class="mode">Offline prototype</span></header>
+  <header><div class="brand"><span class="moon" aria-hidden="true"></span><h1>Eclipse <span>Web Viewer</span></h1></div><span class="mode">Offline terrain preview</span></header>
   <main>
-    <canvas id="scene" aria-label="Interactive local 3D terrain and prim demo" tabindex="0"></canvas>
-    <aside><h2>Local rendering test</h2><p id="status" role="status">Starting WebGPU and WebAssembly…</p><dl><div><dt>Rendering</dt><dd id="gpu">Pending</dd></div><div><dt>Geometry</dt><dd id="geometry">Pending</dd></div><div><dt>Grid connection</dt><dd>Offline</dd></div></dl><button id="reset" disabled>Reset camera</button><p class="hint">Drag to orbit · Scroll to zoom<br>Arrow keys to move the camera</p></aside>
+    <canvas id="scene" aria-label="Interactive OpenSimulator terrain preview" tabindex="0"></canvas>
+    <aside><h2>OpenSimulator terrain</h2><p id="status" role="status">Starting WebGPU and WebAssembly…</p><dl><div><dt>Rendering</dt><dd id="gpu">Pending</dd></div><div><dt>Source</dt><dd id="source">Pending</dd></div><div><dt>Region dimensions</dt><dd id="region">Pending</dd></div><div><dt>Elevation</dt><dd id="elevation">Pending</dd></div><div><dt>Geometry</dt><dd id="geometry">Pending</dd></div><div><dt>Grid connection</dt><dd>Offline</dd></div></dl><label for="region-width">Region width (m, optional)</label><input id="region-width" type="number" min="256" max="2048" step="256" placeholder="Auto (square)" disabled><label for="file">Open local OpenSim terrain (.r32)</label><input id="file" type="file" accept=".r32" disabled><button id="sample" disabled>Load protocol test terrain</button><button id="reset" disabled>Reset camera</button><p class="hint">Drag to orbit · Scroll to zoom<br>Arrow keys to move the camera</p></aside>
   </main>
-  <footer>All geometry and rendering run on your device. No video streaming or grid connection.</footer>
+  <footer>Terrain stays on your device. No video streaming or grid connection. · <a href="./NOTICE.md">Third-party notices</a></footer>
   <script type="module" src="./viewer.mjs"></script>
 </body>
 </html>
