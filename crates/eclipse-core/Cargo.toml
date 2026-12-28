@@ -7,3 +7,7 @@ publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+glam = "=0.34.3"
+

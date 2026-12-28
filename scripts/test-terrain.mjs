@@ -41,3 +41,33 @@ assert.equal(scene.height,256);
 assert.equal(scene.min,25);
 assert.equal(scene.max,25);
 console.log('Live packet terrain reconstruction verified.');
+
+
+// Exercise the actual Rust/WASM LLVolume bridge and the real scene batch path.
+const {PrimCore,packShape}=await import('../web/prim-core.mjs');
+const {ObjectStore,buildTexturedObjects}=await import('../web/objects.mjs');
+const prim=new PrimCore(core);
+const make=(path,profile,args=[100,100,0,0,0,0,0,0,0,0,0],options={})=>({path,profile,begin:0,end:0,args,profileBegin:0,profileEnd:0,hollow:0,...options});
+const boxForm=make(16,1),box=prim.volume(boxForm,3);
+assert.equal(box.faces.length,6);assert(box.triangles>=12);
+assert.equal(box,prim.volume(boxForm,3));assert.equal(packShape(boxForm).length,23);
+for(const [path,profile] of [[16,0],[16,3],[32,5],[32,0],[32,1],[32,3],[33,0],[48,0],[128,1]]){
+ const args=path===32&&profile!==5||path===33||path===48?[100,175,0,0,0,0,0,0,0,0,0]:[100,100,0,0,0,0,0,0,0,0,0];
+ const mesh=prim.volume(make(path,profile,args),3);assert(mesh?.triangles>0,'Missing path '+path+' profile '+profile);
+ for(const face of mesh.faces){assert.equal(face.positions.length,face.normals.length);assert.equal(face.uv.length,face.positions.length/3*2);assert(face.positions.every(Number.isFinite));assert(face.normals.every(Number.isFinite));assert(face.uv.every(Number.isFinite));assert(face.indices.every(i=>i<face.positions.length/3));}
+}
+const twisted=make(32,0x20,[110,175,20,236,30,246,15,20,236,20,10],{begin:2000,end:3000,profileBegin:5000,profileEnd:5000,hollow:20000});
+assert(prim.volume(twisted,3)?.triangles>0);
+const w=64,h=32,pixels=new Uint8ClampedArray(w*h*4);
+for(let y=0;y<h;y++)for(let x=0;x<w;x++){let k=(y*w+x)*4;pixels[k]=Math.round(255*x/(w-1));pixels[k+1]=Math.round(255*y/(h-1));pixels[k+2]=Math.round(64+120*x/(w-1));pixels[k+3]=255;}
+const img={width:w,height:h,pixels},sculpt=prim.sculpt('p',img,3,3),mirror=prim.sculpt('p',img,3|128,3);
+assert(sculpt?.triangles>0);assert(mirror?.triangles>0);
+const bounds=m=>m.faces.flatMap(f=>Array.from(f.positions));
+assert.notDeepEqual(bounds(sculpt),bounds(mirror));assert.equal(prim.sculpt('bad',{width:w,height:h,pixels:[]},3,3),null);
+const sceneStore=new ObjectStore(),white={id:'',color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0,fullbright:false};
+let obj={id:1,pcode:9,state:0,scale:[2,2,2],pos:[100,100,25],rot:[0,0,0,1],parent:0,form:twisted,faces:[white],rgba:[1,1,1,1]};
+sceneStore.items.set(1,obj);sceneStore.items.set(2,{...obj,id:2,form:boxForm,pos:[104,100,25]});
+const result=buildTexturedObjects(sceneStore,256,256,{primCore:prim,bounds:false,position:[100,100,25],limit:20000});
+assert.equal(result.primCount,2);assert.equal(result.shapeBounds,0);assert.equal(result.meshCount,0);assert(result.batches.every(b=>b.vertices.every(Number.isFinite)));
+assert.equal(prim.volume(make(255,1),3),null);
+console.log('Real LLVolume WASM: face counts, curved/deformed/hollow shapes, normals/UV, rectangular sculpt, mirror, cache and scene integration verified.');

@@ -167,10 +167,14 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 - [ ] **REL-04 (P2)** — Usage quotidien pilote, bug reports anonymisés, benchmark/scénarios de régression, montée en charge mesurée et plan de déploiement.
 - [ ] **BRAND-01 (P3)** — **Identité visuelle Eclipse : reportée.** Seulement après acceptation de la parité Firestorm ; préserver toutes les fonctions, positions/ergonomie utiles, et décider avec le mainteneur.
 
+### Travail interne en cours — moteur de géométrie LLVolume
+
+Portage existant identifié dans Aurora (révision 7077644ac363dd1e0d289d390a2fd17e0941f577). Import direct des modules Rust de géométrie/sculpt et tests amont avec notices, plutôt que réécriture indépendante : profils/chemins, déformations, face IDs/UV, normales, sculpt map topologie, LOD. ABI WASM bornée et cache LRU local ; worker de scène branché sur ce moteur, normales des assets mesh conservées. Les tests Node existants passent localement ; Rust/WASM et fixtures du nouveau pont à confirmer en CI (Rust absent de l'environnement local). Géométrie flexible au repos uniquement, simulation dynamique non branchée. Pas de validation graphique réelle à ce stade. Ne pas solliciter un test mainteneur avant les lots 1–3.
+
 ## 5. Prochaine action concrète
 
 1. Repartir du code Alpha 12 sur main, CI verte ; ne pas redemander les tests Alpha 11/12.
-2. Priorité GEO-04/UP-06 : choix documenté du réemploi/port des algorithmes de PrimMesher, MeshFoundry ou LLVolume ; développer la chaîne géométrique complète avec fixtures de référence (formes, hollow, profile/path cuts, taper, twist, shear, skew, revolutions, normales, UV, face mapping, linksets et sculpties).
+2. Priorité GEO-04/UP-06 : vérifier le port LLVolume Aurora via les tests natifs et le pont WASM, compléter simulation flexible, linksets et fixtures de référence. Corriger les résultats non conformes avant de déclarer la géométrie complète.
 3. Dans le même cycle de livraison, compléter les matériaux legacy/PBR, alpha et éclairage ainsi que l'environnement terrain/eau/EEP (lots 2/3). Corriger les erreurs d'assets par catégorie et contrôler budgets/performances en continu.
 4. Mettre en place les tests automatiques de rendu WebGPU et la comparaison de scènes reproductibles. Poursuivre les commits et CI internes jusqu'au seuil de livraison, sans sollicitation systématique du mainteneur.
 5. Présenter un seul build Windows vérifié lorsque les trois lots sont prêts pour une validation terrain significative, ou expliquer précisément un blocage nécessitant son intervention. Préparer alors un test froid/chaud et comparatif Firestorm, groupé. Les avatars suivent ; ne pas décorer l'interface en attendant.
@@ -215,4 +219,7 @@ Format d'entrée : date | upstream/version/commit | changement | pertinence Open
 
 | 28/12/2026 — méthode | Décision mainteneur : arrêter les micro-livraisons utilisateur | Documentation uniquement ; aucun nouveau build demandé | Lots géométrie, matériaux, environnement ensemble avant prochaine validation |
 
+| 28/12/2026 — géométrie interne | Import Rust Aurora LLVolume, bridge WASM, cache borné, normales mesh et sculpties | Node local OK ; validation Rust/WASM CI à confirmer ; aucun test utilisateur demandé | Poursuivre les lots 1–3 |
+
 **Règle de fin de session :** mettre à jour ce journal et la checklist dans le même dépôt. Les prochains chats ne doivent pas dépendre de la mémoire de conversation.
+

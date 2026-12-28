@@ -35,7 +35,7 @@ function color(data){try{const r=new Reader(data);r.take(16);let b;while((b=r.u8
 export function decodeExtraParams(data){
  if(!data.length)return {sculpt:false,meshId:null,sculptId:null,sculptType:0,renderMaterials:{}};
  try{const r=new Reader(data);let sculpt=false,meshId=null,sculptId=null,sculptType=0,renderMaterials={};
- for(let n=r.u8();n;n--){const k=r.u16(),b=r.bin(4);if((k===0x30||k===0x60)&&b.length>=17){sculpt=true;sculptType=b[16];if((sculptType&7)===5)meshId=hex(b.subarray(0,16));else if((sculptType&7)>=1&&(sculptType&7)<=4)sculptId=hex(b.subarray(0,16));}else if(k===0x80&&b.length>=1&&b.length===1+17*b[0]){for(let i=0;i<b[0];i++){const j=1+i*17,id=b.subarray(j+1,j+17);if(b[j]<45&&id.some(Boolean))renderMaterials[b[j]]=hex(id);}}}
+ for(let n=r.u8();n;n--){const k=r.u16(),b=r.bin(4);if((k===0x30||k===0x60)&&b.length>=17){sculpt=true;sculptType=b[16];if((sculptType&7)===5)meshId=hex(b.subarray(0,16));else if((sculptType&7)<=4)sculptId=hex(b.subarray(0,16));}else if(k===0x80&&b.length>=1&&b.length===1+17*b[0]){for(let i=0;i<b[0];i++){const j=1+i*17,id=b.subarray(j+1,j+17);if(b[j]<45&&id.some(Boolean))renderMaterials[b[j]]=hex(id);}}}
  return {sculpt,meshId,sculptId,sculptType,renderMaterials};
  }catch{return {sculpt:true,meshId:null,sculptId:null,sculptType:0};}
 }
@@ -174,7 +174,7 @@ export function buildObjects(store,width,height,{bounds=true,markers=true,agent=
 
 // Render batches grouped by actual face texture; mesh LODs are decoded by
 // assets.mjs. Unsupported parametric shapes keep the explicit bounds option.
-export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),limit=240000}={}){
+export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),primCore=null,limit=240000}={}){
  const groups=new Map(),alphaGroups=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
  const order=[];
  for(const o of store.items.values()){
@@ -193,7 +193,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  }
  // Render actual mesh assets before tessellated sculpties or diagnostic boxes.
  // Reserve a useful share of the scene budget for ordinary prims/sculpts.
- for(const entry of order){const o=entry.o;entry.geom=o.pcode===9&&!o.state?geometry(o):null;entry.rank=o.pcode===47?0:o.meshId&&meshes.get(o.meshId)?1:entry.geom||o.sculptId&&sculpts.get(o.sculptId)?2:3;}
+ for(const entry of order){const o=entry.o;entry.geom=!primCore&&o.pcode===9&&!o.state?geometry(o):null;entry.rank=o.pcode===47?0:o.meshId&&meshes.get(o.meshId)?1:entry.geom||(primCore&&o.form&&!o.sculpt)||o.sculptId&&sculpts.get(o.sculptId)?2:3;}
  order.sort((a,b)=>a.rank-b.rank||a.priority-b.priority);
  let meshTriangles=0,remainingMeshes=order.filter(e=>e.rank===1&&e.o.pcode===9&&!e.o.state).length;
  const meshBudget=Math.floor(limit*.55);
@@ -215,6 +215,18 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     if(chosen!==loaded)lodReduced++;
     loaded=chosen;
   }
+  if(primCore&&!av&&!o.sculpt&&o.form){
+    const angular=Math.max(...o.scale)/Math.max(1,distance);
+    let level=angular>.13?3:angular>.045?2:angular>.015?1:0;
+    const available=limit-triangles,share=Math.max(24,available/Math.max(1,order.length-rendered-skipped));
+    const fair=Math.min(available,Math.max(96,share*(angular>.13?12:5)));
+    for(let i=level;i>=0;i--){
+      const m=primCore.volume(o.form,i);
+      if(!m)break;
+      if(m.triangles<=fair||i===0&&m.triangles<=available){loaded=m;break;}
+    }
+    if(!loaded&&primCore.volume(o.form,0)){budgetDeferred++;skipped++;continue;}
+  }
   if(o.sculptId){
    const image=sculpts.get(o.sculptId);
    if(!sculpts.has(o.sculptId))request('sculpt',o.sculptId,priority-10);
@@ -225,8 +237,8 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     const share=Math.max(32,(limit-triangles)/Math.max(1,order.length-rendered-skipped));
     while(detail>6&&detail*detail*2>share*(angular>.065?12:5))detail=detail>8?detail/2:6;
     const key=o.sculptId+':'+o.sculptType+':'+detail;
-    if(!sculptGeometry.has(key)){try{if(sculptGeometry.size>=1024)sculptGeometry.delete(sculptGeometry.keys().next().value);sculptGeometry.set(key,sculptMesh(image,o.sculptType,detail));}catch{sculptGeometry.set(key,null);}}
-    loaded=sculptGeometry.get(key);
+    if(primCore)loaded=primCore.sculpt(o.sculptId,image,o.sculptType,detail>=32?3:detail>=16?2:detail>=8?1:0);
+    else{if(!sculptGeometry.has(key)){try{if(sculptGeometry.size>=1024)sculptGeometry.delete(sculptGeometry.keys().next().value);sculptGeometry.set(key,sculptMesh(image,o.sculptType,detail));}catch{sculptGeometry.set(key,null);}}loaded=sculptGeometry.get(key);}
    }
    for(const id of new Set((o.faces??[]).slice(0,1).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);
   }
@@ -273,6 +285,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     const local=positions?[vertex(i0),vertex(i1),vertex(i2)]:verts;
     const [a,b,c]=local.map(getWorld),ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2],nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
     const shade=f.fullbright?1:.64+.36*Math.abs((nx*.37+ny*.83+nz*.41)/(Math.hypot(nx,ny,nz)||1));
+    const normals=piece.mesh?.normals;
     let axis=2;
     if(!uv){
       const [p,q,r]=local,ax=q[0]-p[0],ay=q[1]-p[1],az=q[2]-p[2],bx=r[0]-p[0],by=r[1]-p[1],bz=r[2]-p[2];
@@ -282,14 +295,17 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     const ids=[i0,i1,i2],points=[a,b,c];
     for(let k=0;k<3;k++){
       const p=local[k],id=ids[k],w=points[k],x=piece.uv?piece.uv[k][0]-.5:uv?uv[id*2]-.5:axis===0?p[1]:p[0],y=piece.uv?piece.uv[k][1]-.5:uv?uv[id*2+1]-.5:axis===2?p[1]:p[2];
-      arr.push(w[0],w[1],w[2],lr*shade,lg*shade,lb*shade,opacity,(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov));
+      let lit=shade;
+      if(normals&&!f.fullbright){const q=rotate(t.rot,[normals[id*3]/scale[0],normals[id*3+1]/scale[1],normals[id*3+2]/scale[2]]);lit=.64+.36*Math.abs((q[0]*.37+q[2]*.83-q[1]*.41)/(Math.hypot(...q)||1));}
+      arr.push(w[0],w[1],w[2],lr*lit,lg*lit,lb*lit,opacity,(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov));
     }
     triangles++;drawn=true;
    }
   }
-  if(drawn){rendered++;if(!av&&!proxy){if(hasTexture&&hasSolid)mixedObjects++;else if(hasTexture)texturedObjects++;else if(hasSolid)solidObjects++;}if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
+  if(drawn){rendered++;if(!av&&!proxy){if(hasTexture&&hasSolid)mixedObjects++;else if(hasTexture)texturedObjects++;else if(hasSolid)solidObjects++;}if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else if(loaded.primitive)primCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
  }
  return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }
+
 
 

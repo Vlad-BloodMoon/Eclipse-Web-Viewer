@@ -30,3 +30,10 @@ Reference revision [0467e399](https://github.com/cinderblocks/libremetaverse/tre
 | Textures | reserve GPU memory for 1536 textures, local adaptive dimensions and mipmaps; lower detail is preferable to a white missing texture. Upgrade/stream progressive LOD later. Alternate advertised CAPS once on 404 only, no bypass of denied permissions |
 
 Next: implement full parametric mesh generator against upstream deterministic geometry fixtures (profile, face ordering, UVs and normals), then material fetch and render pipelines (legacy alpha modes, normal/specular maps, PBR). Capture real World info and graphics comparison at cold and warm cache. All geometry and GPU work remain local. Do not copy proprietary artwork or use sample scene assets to mask missing real grid data.
+
+
+## Internal milestone: use the existing Rust LLVolume port
+
+Rather than independently recreate the full mesher, import Aurora's already-portable GPL-3.0-or-later port of LLVolume from the pinned revision in NOTICE.md. This preserves the upstream profile/path sweep, face order, UVs, per-vertex normals, cuts, hollow, shear, taper, twist, radius, skew, revolutions and sculpt map topology/sampling. The bounded WASM bridge reuses RawShape's dequantization and returns indexed faces directly to the existing scene worker. A local LRU cache is bounded by bytes and entries; LOD depends on angular size and remaining triangle budget. Asset meshes also retain their authored normals. The live scene does not silently fall back to the old approximate JS mesher if the WASM fails. The old JS path remains for legacy unit fixtures/offline debugging.
+
+The upstream flexible solver is included and reference-tested natively, but runtime wind, forces and simulation are not wired; flexible prims render their static rest geometry only. Full lighting/material pipelines, geometry parity in a real region, measured frame rate and asset failures remain separate acceptance criteria. No change to grid services.

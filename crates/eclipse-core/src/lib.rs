@@ -1,5 +1,13 @@
 //! Browser-local OpenSimulator terrain decoding and mesh generation.
 mod terrain_protocol;
+// Imported GPL-3.0-or-later Aurora/LLVolume primitives (see NOTICE.md).
+#[allow(dead_code)] mod params;
+#[allow(dead_code)] mod pack;
+#[allow(dead_code)] mod volume;
+#[allow(dead_code)] mod sculpt;
+#[allow(dead_code)] mod flexible;
+#[allow(dead_code)] mod extra;
+mod prim_bridge;
 
 use std::cell::RefCell;
 
@@ -275,3 +283,4 @@ mod tests {
         assert_eq!(scene_vertex_count(),count);
     }
 }
+

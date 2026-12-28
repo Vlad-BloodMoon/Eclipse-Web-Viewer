@@ -39,13 +39,15 @@ export async function decodeMesh(bytes){
    if(face.NoGeometry)return null;
    const positions=unpack(face.Position,3,face.PositionDomain,[[-.5,-.5,-.5],[.5,.5,.5]]);
    const count=positions.length/3;if(count>65536)throw Error('Mesh vertex limit');
+   const normals=face.Normal?unpack(face.Normal,3,face.NormalDomain,[[-1,-1,-1],[1,1,1]]):null;
+   if(normals&&normals.length!==count*3)throw Error('Invalid mesh normal count');
    const uv=face.TexCoord0?unpack(face.TexCoord0,2,face.TexCoord0Domain,[[0,0],[1,1]]):new Float32Array(count*2);
    if(uv.length!==count*2)throw Error('Invalid mesh UV count');
    const b=face.TriangleList;if(!(b instanceof Uint8Array)||b.length%6)throw Error('Invalid mesh triangle list');
    triangles+=b.length/6;if(triangles>180000)throw Error('Mesh triangle limit');
    const v=new DataView(b.buffer,b.byteOffset,b.byteLength),indices=new Uint16Array(b.length/2);
    for(let i=0;i<indices.length;i++){indices[i]=v.getUint16(i*2,true);if(indices[i]>=count)throw Error('Invalid mesh index');}
-   return {positions,uv,indices};
+   return {positions,normals,uv,indices};
   });
   if(triangles)levels.push({faces:result,lod,triangles});
   }catch(error){lastError=error;}
@@ -93,10 +95,10 @@ export class AssetLoader {
    catch(error){const failure=Error(String(error.message??error));failure.retryable=true;throw failure;}
    if(!response.ok){const error=Error('Asset fetch failed: '+response.status);error.status=response.status;error.busy=response.status===503;error.retryable=[502,504].includes(response.status);throw error;}
    if(kind==='mesh'){
-     const data=await decodeMesh(new Uint8Array(await response.arrayBuffer()));if(!this.closed){const bytes=[data,...data.alternatives].reduce((total,level)=>total+level.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+f.uv.byteLength+f.indices.byteLength:0),0),0);if(this.meshBytes+bytes>128*1024*1024)throw Error('Local mesh budget reached');this.meshBytes+=bytes;this.meshes.set(id,data);}
+     const data=await decodeMesh(new Uint8Array(await response.arrayBuffer()));if(!this.closed){const bytes=[data,...data.alternatives].reduce((total,level)=>total+level.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+(f.normals?.byteLength??0)+f.uv.byteLength+f.indices.byteLength:0),0),0);if(this.meshBytes+bytes>128*1024*1024)throw Error('Local mesh budget reached');this.meshBytes+=bytes;this.meshes.set(id,data);}
    }else if(kind==='sculpt'){
      const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
-     try{if(!this.closed){const w=Math.min(128,bitmap.width),h=Math.min(128,bitmap.height),canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,0,0,w,h);if(this.sculptBytes+w*h*4>32*1024*1024)throw Error('Local sculpt map budget reached');this.sculptBytes+=w*h*4;this.sculpts.set(id,{width:w,height:h,pixels:ctx.getImageData(0,0,w,h).data});}}finally{bitmap.close();}
+     try{if(!this.closed){const ratio=Math.min(1,128/Math.max(bitmap.width,bitmap.height)),w=Math.max(2,Math.round(bitmap.width*ratio)),h=Math.max(2,Math.round(bitmap.height*ratio)),canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,0,0,w,h);if(this.sculptBytes+w*h*4>32*1024*1024)throw Error('Local sculpt map budget reached');this.sculptBytes+=w*h*4;this.sculpts.set(id,{width:w,height:h,pixels:ctx.getImageData(0,0,w,h).data});}}finally{bitmap.close();}
    }else{
      const bitmap=await createImageBitmap(await response.blob());
      try{if(!this.closed){const evicted=await this.onTexture(id,bitmap,response.headers.get("X-Texture-Alpha")!=="opaque",this.desired.get("texture"+id)?.priority??100);if(!this.closed){for(const old of evicted??[])this.textures.delete(old);this.textures.set(id,true);}}}finally{bitmap.close();}
@@ -104,4 +106,5 @@ export class AssetLoader {
  }
  stop(){this.closed=true;clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();}
 }
+
 
