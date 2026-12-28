@@ -4,6 +4,7 @@ OpenSimulator's seed capability is required before recent simulators send
 initial scene data. Only the login-returned seed and the named asset
 capabilities it returns may be contacted. No arbitrary URL proxy.
 """
+from environment import environment_snapshot, MAX_ENV
 import collections, hashlib, http.client, io, os, pathlib, re, socket, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xml.etree.ElementTree as ET
 
 MAX_ASSET=16*1024*1024
@@ -11,7 +12,7 @@ MAX_CAPS=256*1024
 CONCURRENT_ASSETS=4
 DISK_LIMIT=512*1024*1024
 DISK_FILES=4096
-CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset')
+CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset','ExtEnvironment','EnvironmentSettings')
 class AssetError(Exception): pass
 class AssetBusy(AssetError): pass
 class AssetTimeout(AssetError): pass
@@ -65,7 +66,7 @@ def read_limited(response,limit,deadline_at=None,sock=None):
         if len(out)>limit: raise AssetError('Asset exceeds size limit.')
         if length is not None and len(out)==length:return bytes(out)
 
-def bounded_asset_get(config,target,deadline=12):
+def bounded_asset_get(config,target,deadline=12,limit=MAX_ASSET):
     """No redirects, no proxy, and an actual deadline even for slow headers
     or a response that trickles bytes without ever hitting a socket timeout.
     """
@@ -88,7 +89,7 @@ def bounded_asset_get(config,target,deadline=12):
         with conn.getresponse() as response:
             if response.status not in (200,206):
                 raise urllib.error.HTTPError(target,response.status,'Asset HTTP status',None,None)
-            data=read_limited(response,MAX_ASSET,deadline_at=end,sock=sock)
+            data=read_limited(response,limit,deadline_at=end,sock=sock)
         if expired.is_set(): raise AssetTimeout('Asset deadline exceeded.')
         return data
     except (AssetError,TimeoutError,ConnectionError,http.client.HTTPException) as exc:
@@ -125,14 +126,19 @@ def texture_alpha(data):
     # textures use RGB PNG and can skip the translucent rendering pass.
     return 'opaque' if data.startswith(b'\x89PNG\r\n\x1a\n') and len(data)>25 and data[25]==2 else 'possible'
 
-def texture_png(data):
+def texture_png(data,sculpt=False):
     from PIL import Image
     with Image.open(io.BytesIO(data),formats=['JPEG2000','PNG','JPEG']) as image:
         if image.width<1 or image.height<1 or image.width*image.height>16*1024*1024:
             raise AssetError('Texture exceeds pixel limit.')
-        image.thumbnail((1024,1024),Image.Resampling.LANCZOS)
-        rgba=image.convert('RGBA')
-        converted=rgba.convert('RGB') if rgba.getchannel('A').getextrema()==(255,255) else rgba
+        if sculpt:
+            # RGB encodes geometry, never premultiply it by an alpha channel.
+            converted=image.convert('RGB')
+            converted.thumbnail((128,128),Image.Resampling.NEAREST)
+        else:
+            image.thumbnail((1024,1024),Image.Resampling.LANCZOS)
+            rgba=image.convert('RGBA')
+            converted=rgba.convert('RGB') if rgba.getchannel('A').getextrema()==(255,255) else rgba
         converted.info.clear();out=io.BytesIO(); converted.save(out,format='PNG',compress_level=1)
         return out.getvalue()
 
@@ -150,7 +156,7 @@ class DiskCache:
         self.root.mkdir(parents=True,exist_ok=True,mode=0o700)
         files=[]
         for entry in self.root.iterdir():
-            if re.fullmatch(r'[0-9a-f]{64}-(texture|mesh)-[0-9a-f]{32}\.bin',entry.name):
+            if re.fullmatch(r'[0-9a-f]{64}-(texture|mesh|sculpt)-[0-9a-f]{32}\.bin',entry.name):
                 try:
                     st=entry.stat(); files.append((st.st_mtime_ns,entry,st.st_size))
                 except OSError: pass
@@ -196,11 +202,11 @@ class Assets:
         self.config=config; self.seed=seed; self.caps={}; self.ready=False; self.lock=threading.Lock()
         self.slots=threading.BoundedSemaphore(CONCURRENT_ASSETS); self.cache=collections.OrderedDict(); self.bytes=0
         self.disk=DiskCache(config.asset_cache,config.login_uri+"|"+str(agent)) if agent and getattr(config,"asset_cache",None) else None
-        self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0; self.attempts=0; self.fetch_errors=0; self.decode_count=0; self.decoding=0; self.busy=0
+        self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0; self.attempts=0; self.fetch_errors=0; self.decode_count=0; self.decoding=0; self.busy=0; self.error_types=collections.Counter()
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
     def metrics(self):
         with self.lock:
-            return dict(attempts=self.attempts,errors=self.fetch_errors,downloads=self.downloads,transferMs=round(1000*self.transfer_seconds/max(1,self.downloads)),decodeMs=round(1000*self.decode_seconds/max(1,self.decode_count)),decoding=self.decoding,busy=self.busy,downloadBytes=self.download_bytes)
+            return dict(attempts=self.attempts,errors=self.fetch_errors,downloads=self.downloads,transferMs=round(1000*self.transfer_seconds/max(1,self.downloads)),decodeMs=round(1000*self.decode_seconds/max(1,self.decode_count)),decoding=self.decoding,busy=self.busy,downloadBytes=self.download_bytes,errorTypes=dict(self.error_types))
     def negotiate(self):
         if not self.seed: raise AssetError('Grid returned no seed capability.')
         url=checked_url(self.config,self.seed)
@@ -215,8 +221,18 @@ class Assets:
         with self.lock:
             self.caps=caps; self.ready=True
         return sorted(caps)
+    def environment(self):
+        for name in ('ExtEnvironment','EnvironmentSettings'):
+            with self.lock: cap=self.caps.get(name)
+            if not cap: continue
+            try:
+                result=environment_snapshot(bounded_asset_get(self.config,cap,deadline=8,limit=MAX_ENV))
+                if result: return result
+            except Exception: pass
+        return None
+
     def get(self,kind,id):
-        if kind not in ('texture','mesh'): raise AssetError('Unknown asset type.')
+        if kind not in ('texture','mesh','sculpt'): raise AssetError('Unknown asset type.')
         ident=uuid.UUID(id)
         if not ident.int: raise AssetError('Null asset ID.')
         key=(kind,ident.hex)
@@ -224,7 +240,7 @@ class Assets:
             if key in self.cache:
                 self.cache.move_to_end(key); return self.cache[key]
             if not self.ready: raise AssetError('CAPS not ready.')
-            cap=(self.caps.get('GetTexture') if kind=='texture' else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
+            cap=(self.caps.get('GetTexture') if kind in ('texture','sculpt') else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
         if not cap: raise AssetError('Grid did not grant this asset capability.')
         cached=self.disk.get(*key) if self.disk else None
         if cached is not None:
@@ -236,18 +252,18 @@ class Assets:
         try:
             url=urllib.parse.urlsplit(cap)
             query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
-            query.append(('texture_id' if kind=='texture' else 'mesh_id',str(ident)))
+            query.append(('texture_id' if kind in ('texture','sculpt') else 'mesh_id',str(ident)))
             target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
             with self.lock: self.attempts+=1
             start=time.monotonic()
             raw=bounded_asset_get(self.config,target)
             transferred=time.monotonic()
             with self.lock:
-                self.downloads+=1; self.transfer_seconds+=transferred-start; self.download_bytes+=len(raw); self.decoding+=int(kind=='texture')
+                self.downloads+=1; self.transfer_seconds+=transferred-start; self.download_bytes+=len(raw); self.decoding+=int(kind in ('texture','sculpt'))
             try:
-                data=texture_png(raw) if kind=='texture' else raw
+                data=texture_png(raw,sculpt=kind=='sculpt') if kind in ('texture','sculpt') else raw
             finally:
-                if kind=='texture':
+                if kind in ('texture','sculpt'):
                     with self.lock:
                         self.decoding-=1;self.decode_count+=1;self.decode_seconds+=time.monotonic()-transferred
             if len(data)>MAX_ASSET: raise AssetError('Converted asset exceeds size limit.')
@@ -258,8 +274,9 @@ class Assets:
                     _,old=self.cache.popitem(last=False); self.bytes-=len(old)
             if self.disk: self.disk.put(*key,data)
             return data
-        except Exception:
-            with self.lock: self.fetch_errors+=1
+        except Exception as exc:
+            reason=f'HTTP {exc.code}' if isinstance(exc,urllib.error.HTTPError) else 'timeout' if isinstance(exc,AssetTimeout) else 'asset validation' if isinstance(exc,AssetError) else 'decode/transport'
+            with self.lock: self.fetch_errors+=1;self.error_types[kind+' '+reason]+=1
             raise
         finally:
             self.slots.release()

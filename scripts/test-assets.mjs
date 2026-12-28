@@ -63,8 +63,10 @@ import {sculptMesh} from '../web/sculpt.mjs';
 const pixels=new Uint8ClampedArray(8*8*4);
 for(let y=0;y<8;y++)for(let x=0;x<8;x++){const i=(y*8+x)*4;pixels.set([x*36,y*36,128,255],i);}
 const image={width:8,height:8,pixels},plane=sculptMesh(image,3,8),sphere=sculptMesh(image,1,8);
-assert.equal(plane.triangles,128);assert.equal(plane.faces[0].positions[0],-.5);
-assert.deepEqual([...sphere.faces[0].positions.slice(0,3)],[...sphere.faces[0].positions.slice(8*3,9*3)]);
+assert.equal(plane.triangles,18);assert.equal(plane.faces[0].positions[0],-.5);
+assert.deepEqual([...sphere.faces[0].positions.slice(0,3)],[...sphere.faces[0].positions.slice((sphere.cols-1)*3,sphere.cols*3)]);
+const rectangular=sculptMesh({width:64,height:16,pixels:new Uint8ClampedArray(64*16*4)},3,16);assert(rectangular.cols>rectangular.rows);
+const mirrored=sculptMesh(image,3|128,8);assert.equal(mirrored.faces[0].uv[0],1);assert.equal(mirrored.faces[0].uv[(mirrored.cols-1)*2],0);
 const sc=new ObjectStore();sc.items.set(1,{id:1,pcode:9,state:0,scale:[2,2,2],pos:[100,100,25],rot:[0,0,0,1],parent:0,sculpt:true,sculptId:'map',sculptType:3,faces});
 const rendered=buildTexturedObjects(sc,256,256,{sculpts:new Map([['map',image]]),position:[99,100,25]});
 assert.equal(rendered.sculptCount,1);assert.equal(rendered.proxies,0);assert(rendered.triangles>0);

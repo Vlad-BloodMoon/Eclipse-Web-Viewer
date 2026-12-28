@@ -2,7 +2,7 @@
 
 A browser-native, open-source 3D viewer for OpenSimulator. The goal is to keep rendering, geometry decoding and asset processing on the user's device, not on grid infrastructure.
 
-**Status: World Alpha 10 — live OpenSimulator prototype via a local gateway.** The client receives real terrain, object updates, static meshes, sculpt maps and textures, supports basic movement and nearby chat, and renders locally using WebGPU. Avatar appearance, complete parametric geometry, materials, EEP, inventory and many other viewer functions are unfinished. The public Pages demo remains offline. Windows build and CI are green; live Alpha 10 visual validation is pending.
+**Status: World Alpha 11 — live OpenSimulator prototype via a local gateway.** The client receives real terrain, object updates, static meshes, sculpt maps and textures, supports basic movement and nearby chat, and renders locally using WebGPU. Avatar appearance, complete parametric geometry, materials, EEP, inventory and many other viewer functions are unfinished. The public Pages demo remains offline. Alpha 10 was validated partially on a live region. Alpha 11 requires visual validation.
 
 **Project roadmap / handover:** [TODO.md](TODO.md) (French) is the authoritative feature-parity checklist, validation status and next action for every new development session. Read [AGENTS.md](AGENTS.md) before modifying the project. Firestorm is the functional reference; a separate Eclipse visual identity is deferred until the parity milestone is accepted.
 
@@ -30,7 +30,7 @@ After selecting **GitHub Actions** in Settings → Pages, the **Publish Web Prot
 
 ## Architecture and maintenance
 
-See [architecture and roadmap](docs/ARCHITECTURE.md). The project will track developments in Firestorm, Aurora Viewer, OpenSimulator and WebGPU. Reference changes must be reviewed and adapted, not automatically merged. Code reused in the future must retain its copyright notices and compatible license.
+See [architecture and roadmap](docs/ARCHITECTURE.md). The project will track developments in Firestorm, Aurora Viewer, LibreMetaverse, OpenSimulator and WebGPU. Reference changes must be reviewed and adapted, not automatically merged. Code reused in the future must retain its copyright notices and compatible license.
 
 The terrain decoder is imported from the public upstream Aurora revision identical to the Eclipse reference file. See [NOTICE.md](NOTICE.md). No private code or assets have been published.
 
@@ -79,3 +79,8 @@ The local JPEG2000 decoder and its native plugins are initialized before the gat
 ## World Alpha 10 — geometry allocation and shape coverage
 
 Mesh assets retain their supplied high, medium, low and lowest LODs when available, within the existing local memory budget; an invalid high LOD no longer discards usable lower levels. Mesh instances are considered before sculpt and primitive geometry, with a bounded share of the existing triangle budget and distance-dependent LOD selection. Small sculpties use a lower map sampling resolution and complete objects are admitted to the triangle budget rather than silently cutting off individual faces. Straight-path primitive profiles now support preliminary hollow interiors, profile cuts and end/cut caps. Complex curved paths, exact parametric UV/face mapping and real rigged avatar appearance remain incomplete. Diagnostic boxes are hidden by default (enable them in Graphics Preferences); enabled boxes are translucent to reduce occlusion of real geometry. World info distinguishes loaded mesh instances, reduced LOD, geometry-budget deferrals and actual object triangles. All geometry remains client-side, with no additional request concurrency or server-side rendering. Synthetic tests exercise LOD fallback, budget priority and cut/hollow geometry; live visual correctness and performance require in-grid testing.
+
+
+## World Alpha 11 — ocean horizon, environment snapshot and sculpt fidelity
+
+Region water extends beyond region boundaries using the simulator's reported water elevation, with a world-relative sky gradient and approximate water shading. The gateway requests the explicitly allowlisted ExtEnvironment/EnvironmentSettings CAPS at login, accepts bounded LLSD and forwards only numeric parameters from an actual region EEP keyframe or legacy WindLight snapshot. Sky, sun direction and water tint are approximate; full EEP interpolation, parcel/altitude settings, clouds, reflection/refraction and dynamic updates are not implemented. Missing settings are explicitly indicated as fallback. Sculpt maps use a separate RGB-preserving conversion/cache (so transparent pixels do not destroy geometry), sampling respects map aspect and mirror UVs. Geometry detail is selectable (240k, 360k or 500k triangles), LOD considers both the avatar and camera, and diagnostics distinguish client and upstream failure categories. Cache-cold test: add `--no-asset-cache` to the gateway command; this bypasses, not deletes, the persistent cache. No new server renderer; same asset concurrency. LibreMetaverse MeshFoundry and PrimMesher are the next reference for comprehensive geometry, rigged mesh and UV handling.

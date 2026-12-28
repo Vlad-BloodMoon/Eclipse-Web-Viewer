@@ -7,7 +7,7 @@ from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,wa
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-10'
+VERSION='world-alpha-11'
 
 class GatewayError(Exception): pass
 
@@ -104,6 +104,8 @@ class Session:
         try:
             names=self.assets.negotiate()
             self.event('caps',ready=True,names=names)
+            environment=self.assets.environment()
+            self.event('environment',settings=environment)
         except AssetError as exc:
             self.event('caps',ready=False,message=str(exc))
         except Exception:
@@ -257,7 +259,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if not self.trusted(): self.reply(403,{'error':'Local gateway only.'}); return
         if self.path=='/api/config':
-            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':CONCURRENT_ASSETS,'bandwidthKbps':self.server.config.bandwidth_kbps}); return
+            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':CONCURRENT_ASSETS,'bandwidthKbps':self.server.config.bandwidth_kbps,'assetCache':bool(self.server.config.asset_cache)}); return
         if self.path=='/api/events':
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
@@ -275,7 +277,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except Exception: self.reply(502,{'error':'Asset fetch failed.'})
             else:
                 try:
-                    self.send_response(200); self.send_header('Content-Type','image/png' if kind=='texture' else 'application/octet-stream'); self.send_header('Content-Length',str(len(data)));
+                    self.send_response(200); self.send_header('Content-Type','image/png' if kind in ('texture','sculpt') else 'application/octet-stream'); self.send_header('Content-Length',str(len(data)));
                     if kind=='texture': self.send_header('X-Texture-Alpha',texture_alpha(data))
                     self.end_headers(); self.wfile.write(data)
                 except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError): pass

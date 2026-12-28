@@ -8,7 +8,7 @@ export async function activateLive(core, callbacks) {
     const response=await fetch('./api/config',{cache:'no-store'});
     if(!response.ok)return;
     config=await response.json();
-    if(config.gateway!=='world-alpha-10')return;
+    if(config.gateway!=='world-alpha-11')return;
   } catch{return;}
   const panel=document.querySelector('#live');
   const login=document.querySelector('#login');
@@ -42,7 +42,7 @@ export async function activateLive(core, callbacks) {
   window.addEventListener('blur',stopControls);document.addEventListener('visibilitychange',()=>{if(document.hidden)stopControls();});
   const chatInput=document.querySelector('#chat-message'), chatSend=document.querySelector('#chat-send'), chatLog=document.querySelector('#chat-log'), chatState=document.querySelector('#chat-state'), bounds=document.querySelector('#bounds-visible');
   function chatLine(name,message){const line=document.createElement('p');line.textContent=name+': '+message;chatLog.append(line);while(chatLog.children.length>200)chatLog.firstElementChild.remove();chatLog.scrollTop=chatLog.scrollHeight;}
-  bounds.addEventListener('change',()=>{objectDirty=true;});document.querySelector('#avatar-markers').addEventListener('change',()=>{objectDirty=true;});
+  bounds.addEventListener('change',()=>{objectDirty=true;});document.querySelector('#geometry-quality').addEventListener('change',()=>{objectDirty=true;});document.querySelector('#avatar-markers').addEventListener('change',()=>{objectDirty=true;});
   document.querySelector('#chat-form').addEventListener('submit',async e=>{e.preventDefault();if(!session||!chatInput.value.trim())return;const message=chatInput.value;chatSend.disabled=true;try{await request('chat',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({message})});chatInput.value='';chatState.textContent='Sent to local gateway';}catch(e){chatState.textContent=e.message;}finally{chatSend.disabled=!session;}});
   const auth=()=>({'Authorization':'Bearer '+session.key});
   async function request(path,options={}) {
@@ -93,6 +93,7 @@ export async function activateLive(core, callbacks) {
           region=event.name||'OpenSimulator region';
           connection.textContent='Simulator connected';document.querySelector('.mode').textContent=region;callbacks.workspace.connection(true,region,name);loginLayer.hidden=true;callbacks.setWater(active.width,active.height,event.water);terrainInfo=event.terrain;callbacks.setTerrainTextures(terrainInfo,active.width,active.height);if(loader?.ready)for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);chatInput.disabled=false;chatSend.disabled=false;chatState.textContent='Nearby chat · channel 0';
         } else if(event.type==='caps'){capsState=event.ready?'CAPS ready: '+(event.names.join(', ')||'no asset services advertised'):event.message;document.querySelector('#asset-status').textContent=capsState;if(!event.ready)document.querySelector('#object-summary').textContent='CAPS unavailable — see World info';if(event.ready&&loader){loader.ready=true;for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);objectDirty=true;}}
+        else if(event.type==='environment'){callbacks.setEnvironment(event.settings);}
         else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}
         else if(event.type==='objects'){objectEvents.push(event);}
@@ -119,11 +120,11 @@ export async function activateLive(core, callbacks) {
       }
       if(worker&&!workerBusy&&arrived&&(performance.now()-lastObjects>750||result.closed)){
         const force=objectDirty;objectDirty=false;lastObjects=performance.now();workerBusy=true;
-        worker.postMessage({type:'build',force,options:{width:active.width,height:active.height,bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view}});
+        worker.postMessage({type:'build',force,options:{width:active.width,height:active.height,bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view,limit:Number(document.querySelector('#geometry-quality').value)}});
       }
       if(loader){
         const m=result.assetMetrics??{};
-        document.querySelector('#asset-status').textContent=capsState+' · '+[...loader.textures.values()].filter(Boolean).length+' textures · '+[...loader.meshes.values()].filter(Boolean).length+' mesh assets · '+[...loader.sculpts.values()].filter(Boolean).length+' sculpt maps · '+loader.pending.size+' pending ('+loader.active+' active, oldest '+Math.round(Math.max(0,...[...loader.inflight.values()].map(t=>performance.now()-t))/1000)+' s, '+loader.retrying.size+' deferred) · '+(result.diskCacheHits??0)+' disk cache hits · '+loader.failures+' unavailable · '+loader.busyCount+' temporary busy replies · '+(m.decoding??0)+' decoding locally · '+(m.downloads??0)+' transfers / '+(m.attempts??0)+' attempts / '+(m.errors??0)+' errors, '+((m.downloadBytes??0)/1048576).toFixed(1)+' MiB · mean HTTP '+(m.transferMs??0)+' ms / decode '+(m.decodeMs??0)+' ms · scene build '+buildMs+ ' ms (worker) · GPU upload '+uploadMs+' ms · '+receivedObjects+' received · '+(result.backlog??0)+' queued packets · '+(result.cacheMisses??0)+' cache misses · '+config.bandwidthKbps+' kbit/s requested';
+        document.querySelector('#asset-status').textContent=capsState+' · '+[...loader.textures.values()].filter(Boolean).length+' textures · '+[...loader.meshes.values()].filter(Boolean).length+' mesh assets · '+[...loader.sculpts.values()].filter(Boolean).length+' sculpt maps · '+loader.pending.size+' pending ('+loader.active+' active, oldest '+Math.round(Math.max(0,...[...loader.inflight.values()].map(t=>performance.now()-t))/1000)+' s, '+loader.retrying.size+' deferred) · '+(result.diskCacheHits??0)+' disk cache hits ('+(config.assetCache?'enabled':'disabled')+') · '+loader.failures+' unavailable · '+loader.busyCount+' temporary busy replies · '+(m.decoding??0)+' decoding locally · '+(m.downloads??0)+' transfers / '+(m.attempts??0)+' attempts / '+(m.errors??0)+' errors, '+((m.downloadBytes??0)/1048576).toFixed(1)+' MiB · mean HTTP '+(m.transferMs??0)+' ms / decode '+(m.decodeMs??0)+' ms · scene build '+buildMs+ ' ms (worker) · GPU upload '+uploadMs+' ms · '+receivedObjects+' received · '+(result.backlog??0)+' queued packets · '+(result.cacheMisses??0)+' cache misses · '+config.bandwidthKbps+' kbit/s requested'+(loader.failureTypes.size?' · client failures: '+[...loader.failureTypes].map(([k,v])=>k+' '+v).join(', '):'')+(Object.keys(m.errorTypes??{}).length?' · upstream failures: '+Object.entries(m.errorTypes).map(([k,v])=>k+' '+v).join(', '):'');
       }
       if(result.closed){finish('Simulator session closed. Last scene remains visible.');return;}
     } catch(e){if(session===active)finish('Gateway connection ended: '+e.message);return;}

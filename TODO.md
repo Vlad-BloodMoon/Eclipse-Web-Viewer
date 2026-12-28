@@ -1,6 +1,6 @@
 # TODO — Eclipse Web Viewer
 
-**Dernière mise à jour : 28 décembre 2026 — World Alpha 10.**  
+**Dernière mise à jour : 28 décembre 2026 — World Alpha 11 (préparation).**  
 **Ce fichier est la source de vérité pour reprendre le développement dans chaque nouveau chat.**
 
 ## 1. Objectif et ordre des phases
@@ -27,17 +27,21 @@ Firestorm est la référence fonctionnelle et ergonomique. Exploiter les sources
 | Élément | Information |
 |---|---|
 | Dépôt | [Vlad-BloodMoon/Eclipse-Web-Viewer](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer), branche `main` |
-| Dernière version exécutable | World Alpha 10, commit [1d0690c](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/1d0690cdc0391b370cacf1e8b5d2ecdab3b206a0) |
+| Dernière version exécutable précédemment validée | World Alpha 10, commit [1d0690c](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/1d0690cdc0391b370cacf1e8b5d2ecdab3b206a0) |
 | Windows | [Build #52300295920](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52300295920#artifacts), compilation réussie, artifact Eclipse-Gateway-Windows-x64 |
 | Tests CI | [Run #52300295914](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52300295914), succès |
 | Publication Pages | [Run #52300295968](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52300295968), succès ; démo hors ligne |
-| Test utilisateur | Alpha 10 en cours de test, aucune confirmation de rendu live au moment de la rédaction |
+| Test utilisateur | Alpha 10 validée partiellement en live : amélioration nette à proximité, chargement presque instantané avec cache chaud, sculpties déformées et lointain incomplet, mer/ciel insuffisants. Alpha 11 à compiler puis à tester à froid. |
 | Scène de référence | Sandbox_BM (256 × 256 m), comparaison même avatar, position et caméra dans Firestorm et Eclipse |
 | Dernière référence observée | Firestorm 7.2.2.79439 sur la capture du mainteneur ; ce n'est pas nécessairement la version amont la plus récente |
 
 **Dernier constat Alpha 9 (capture utilisateur, une scène particulière, cache non contrôlé)** : 4299 objets dessinés, 1024 prims, 2 meshes, 815 sculpties, 2457 volumes de remplacement, 2774 formes complexes non prises en charge ; 514 textures, 39 assets mesh, 273 sculpt maps, 0 en attente, 560 hits cache disque, 52 ressources indisponibles, 45 erreurs sur 319 tentatives, HTTP moyen 190 ms, décodage 22 ms, construction de scène worker 950 ms. Ce sont des compteurs différents (assets vs instances), pas une mesure de FPS. L'amélioration des textures et du cache est visible, mais les formes, l'avatar, l'eau et l'éclairage restent très éloignés de Firestorm.
 
 **Alpha 10** : LODs présents dans les assets mesh décodés et sélectionnés selon distance/budget, allocation de géométrie privilégiant les vrais meshes, réduction adaptative du détail des sculpties, prims linéaires creux/découpés (UV/faces encore préliminaires), optimisation des transformations, volumes de remplacement masqués par défaut et translucides si activés, compteurs de géométrie. Tests synthétiques locaux et CI réussis, **validation visuelle réelle en attente**. Ne pas confondre compilation verte et parité graphique.
+
+**Retour terrain Alpha 10 (28/12/2026)** : 3292 dessinés, 2010 prims, 198/198 instances mesh chargées (198 LODs réduits), 0 déféré par budget géométrique, 225133 triangles objet, 1083 sculpties, 0 bounds, 2351 skipped dont 339 hors draw distance, 2345 prims complexes non prises en charge (compteurs non additifs), 517 textures, 41 meshes, 273 sculpt maps, 908 hits cache disque, 136 indisponibles, 16 transferts/60 tentatives/46 erreurs, HTTP 357 ms, décodage 123 ms, construction worker 188 ms, GPU upload 2 ms. Le cache explique une part du gain apparent ; mesurer à froid avec `--no-asset-cache` (sans effacer le cache existant). Les distances/caméras des captures ne sont pas strictement identiques.
+
+**Alpha 11 (code, validation live en attente)** : mer au-delà de la région à la hauteur réelle du handshake, horizon relatif à la caméra, première lecture d'un snapshot d'environnement EEP/WindLight via CAPS read-only, palette et direction soleil approximatives (pas de simulation EEP complète, ni nuages/reflets dynamiques). Géométrie locale réglable 240k/360k/500k triangles ; priorité/LOD selon distance caméra et avatar, sampling sculpt conforme aux proportions du map, UV miroir et RGB sans alpha prémultiplié ; cache sculpt séparé, diagnostic des erreurs par catégorie. Aucune augmentation de concurrence ou nouveau service grid. Les 2345 prims complexes nécessitent encore un moteur de géométrie complet.
 
 ## 3. Statuts et méthode
 
@@ -77,7 +81,7 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 - [x] **GEO-01** — Terrain réel LLUDP/R32, dimensions variables en prévisualisation, relief local.
 - [~] **GEO-02 (P0)** — Meshes statiques : LLSD, indices, positions, textures UV et LOD fournis ; vérifier affichage de toutes les instances, normals, winding, échelles et placement lié.
 - [~] **GEO-03 (P0)** — Prims linéaires : cube, cylindre, triangle, taper, shear, twist, path cuts, hollow/profile cuts Alpha 10 ; améliorer correspondance exacte des UV et numéros de faces, profils triangulaires et holes.
-- [ ] **GEO-04 (P0)** — Prims à chemin circulaire/courbe (torus, tube, ring, sphere, cuts, hollow, radius offset, skew/revolutions/twist/taper et flexible prims). Portage/validation des algorithmes amont, fixtures de référence et comparaison réelle.
+- [ ] **GEO-04 (P0)** — Évaluer et réutiliser les algorithmes éprouvés de LibreMetaverse.PrimMesher / Rendering.MeshFoundry et Firestorm ; prims à chemin circulaire/courbe (torus, tube, ring, sphere, cuts, hollow, radius offset, skew/revolutions/twist/taper et flexible prims). Portage/validation des algorithmes amont, fixtures de référence et comparaison réelle.
 - [~] **GEO-05 (P0)** — Sculpties : RGB réel, seams, mirror/invert, LOD ; vérifier reconstruction, orientation, couture, UV, lissage et alpha ; comparaison globe et panneaux de Sandbox_BM.
 - [~] **GEO-06 (P1)** — Transformations linksets parent/enfant, rotations, position et scale ; cas de liens imbriqués, mises à jour et mouvement, attachments/HUDs, visibilité et culling.
 - [ ] **GEO-07 (P1)** — Textes flottants, noms, particules, texture animée/scroll, objets flexibles et media surfaces, scripts visuels.
@@ -88,8 +92,8 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 - [~] **REN-01 (P0)** — Textures réelles JPEG2000 → PNG local ; paramètres par face (couleur, répétition, offset, rotation, fullbright) présents mais projection UV et mapping incomplets. Vérifier affiches lisibles, surfaces sans déformation, alpha et couleurs comparés à Firestorm.
 - [~] **REN-02 (P0)** — Transparence : alpha par texture + face, OIT pondérée Alpha 9, opaque d'abord. Vérifier transparent/invisible, cutout/alpha-mask, blend, profondeur, occlusion, objets superposés, vitres et cheveux. Implémenter semantics matériaux Firestorm, distinction alpha mask/blend, seuil.
 - [~] **REN-03 (P1)** — Terrain texturé réel ; mélange d'élévation simplifié. Rendu multi-textures/parcelles, transitions, UV et échelle exactes ; varregions.
-- [~] **REN-04 (P1)** — Eau : hauteur réelle et surface simplifiée ; ajouter horizon marin, lumière, transparence, réflexion/refraction appropriées, paramètres EEP.
-- [ ] **REN-05 (P1)** — EEP / WindLight : ciel réel, soleil/lune, nuages, ambiance, cycle de journée, environnement région/parcelle/personnel, sélection presets, mise à jour.
+- [~] **REN-04 (P1)** — Eau : hauteur réelle + horizon marin Alpha 11, shader simple ; valider en live et compléter réflexion/réfraction, lumière et paramètres EEP.
+- [~] **REN-05 (P1)** — EEP / WindLight : Alpha 11 lit un snapshot de région via ExtEnvironment / EnvironmentSettings et affiche une approximation ; compléter ciel réel, soleil/lune, nuages, ambiance, cycle de journée, environnement région/parcelle/personnel, sélection presets, mise à jour.
 - [ ] **REN-06 (P1)** — Éclairage réaliste : normals lissées/plates, lumière directionnelle, lumière locale, attenuation, emissive/fullbright, gamma/espace colorimétrique cohérent, tonemapping.
 - [ ] **REN-07 (P1)** — Matériaux legacy : normal/specular maps, shininess, bump, alpha, matériaux par face.
 - [ ] **REN-08 (P1)** — PBR/glTF : matériaux et textures, metallic/roughness, normal, emissive, occlusion, alpha mode, double face, environnement/reflection probes selon capacités OpenSim.
@@ -145,10 +149,10 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 
 ## 5. Prochaine action concrète
 
-1. Attendre le retour **Alpha 10** du mainteneur (captures et panneau World information).
-2. Comparer à Alpha 9 : meshes dessinés / instances chargées, LODs réduits, géométrie différée, prims/sculpties, triangles, erreurs/indisponibles, rebuild worker et stabilité caméra.
+1. Compiler **Alpha 11**, puis tester à cache froid avec `--no-asset-cache` (0 disk cache hits, sans supprimer le cache). Capturer la scène et World information ; tester draw distance 64 puis 256 m et qualité géométrie Balanced/High si le PC le permet.
+2. Comparer à Alpha 10 (et Alpha 9) : meshes dessinés / instances chargées, LODs réduits, géométrie différée, prims/sculpties, triangles, erreurs/indisponibles, rebuild worker et stabilité caméra.
 3. Si les objets sont invisibles à cause de la nouvelle option, basculer `Preferences > Graphics > Show bounds for unsupported shapes` pour identifier les volumes diagnostiques. Ne pas assimiler leur disparition à un décodage réussi.
-4. Si budget/LOD problématique, prioriser PERF-04/GEO-02 ; sinon analyser les formes courbes de GEO-04 en utilisant les algorithmes amont appropriés. Examiner en parallèle la cause des textures/ressources indisponibles (NET-04).
+4. Priorité GEO-04 : évaluer le port/réemploi de PrimMesher et MeshFoundry (voir UP-06), comparer leurs sorties aux prims réels et à Firestorm, puis remplacer les approximations plutôt que prolonger une réimplémentation partielle. Examiner les erreurs de transfert/capacité/validation désormais classées (NET-04).
 5. Poursuivre vers AVA-02/03 et REN-02/05/06 pour s'approcher visuellement de la scène Firestorm. Ne pas consacrer le prochain jalon à la décoration de l'interface.
 
 ## 6. Procédure de validation / reprise
@@ -163,13 +167,15 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 
 ## 7. Suivi Firestorm et upstreams
 
-Le workflow [Upstream Review Watch](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/workflows/upstream-watch.yml) tourne chaque lundi et à la demande : Firestorm, Aurora, OpenSimulator, Second Life Viewer et wgpu. Il collecte des références, **pas** des mises à jour automatiques.
+Le workflow [Upstream Review Watch](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/workflows/upstream-watch.yml) tourne chaque lundi et à la demande : Firestorm, Aurora, OpenSimulator, LibreMetaverse, Second Life Viewer et wgpu. Il collecte des références, **pas** des mises à jour automatiques.
 
 - [x] **UP-01** — Workflow de veille hebdomadaire existant.
 - [ ] **UP-02 (P1)** — Choisir et noter une version Firestorm de référence récente compatible OpenSim ; inventorier menus, capacités, rendu et nouvelles fonctions. La capture 7.2.2 n'est qu'un témoin.
 - [ ] **UP-03 (P1)** — Après chaque nouvelle version upstream, lire release notes/diff, distinguer fonctionnalités OpenSim et spécifiques Second Life, classer sécurité/compatibilité/performance/nouvelles fonctions. Ajouter des tâches datées, référence amont, tests, priorité et état ; adapter régulièrement.
 - [ ] **UP-04 (P1)** — Tenir matrice de compatibilité et provenance/licences des ports ; pas de fusion aveugle, pas de copie d'artwork non autorisé, conserver NOTICE.
 - [ ] **UP-05 (P1)** — Formaliser les versions de compatibilité Eclipse et les écarts résiduels ; garder une queue de mise à jour traitée à chaque cycle.
+
+- [ ] **UP-06 (P0)** — LibreMetaverse : référentiel [cinderblocks/libremetaverse](https://github.com/cinderblocks/libremetaverse) (BSD-3-Clause). Source revue : [MeshFoundry](https://github.com/cinderblocks/libremetaverse/tree/0467e399ed59c8b083f15e48ccf7562dccc1b4fe/LibreMetaverse.Rendering.MeshFoundry), [PrimMesher](https://github.com/cinderblocks/libremetaverse/tree/0467e399ed59c8b083f15e48ccf7562dccc1b4fe/PrimMesher), ObjectManager, AppearanceManager, EnvironmentManager, InventoryManager, transport/CAPS. MeshFoundry génère maillages facettés de prims/sculpts/meshes, UV/normals et données de skinning. Examiner l'option .NET/WASM client pour réutiliser directement les bibliothèques portables (mesurer poids/runtime/compatibilité), ou porter les algorithmes autorisés dans le worker Rust/WASM. Évaluer un gateway local LibreMetaverse pour le protocole si pertinent, sans calcul de rendu sur le serveur grille. Comparer par fixtures les résultats à Firestorm et aux données OpenSimulator. Ne pas remplacer prématurément le client fonctionnel ; prioriser GEO-04, AVA-02/03 et protocole/inventaire selon résultats. Ajouter les notices des fichiers réellement réutilisés.
 
 Format d'entrée : date | upstream/version/commit | changement | pertinence OpenSim/Web | tâche | test/état.
 
@@ -181,6 +187,7 @@ Format d'entrée : date | upstream/version/commit | changement | pertinence Open
 | 28/12/2026 Alpha 4–5 | CAPS, textures/meshes statiques, cache et file d'assets | Objets/textures arrivent, très lentement | Débit, diagnostics |
 | 28/12/2026 Alpha 6–7 | Throttle, draw distance, worker, batches, annulation | Chargement lent et erreurs Windows ; correction de déconnexions locales | Sculpties, délais |
 | 28/12/2026 Alpha 8–9 | Sculpties, prims linéaires, backpressure/cache, transparence pondérée | Meilleur chargement ; toujours beaucoup de bounds, avatar non rendu, erreurs résiduelles | Géométrie réelle |
-| 28/12/2026 Alpha 10 | LODs, budget géométrie, creux/coupes, optimisation, diagnostic bounds — commit 1d0690c | CI, Windows, Pages OK ; retour terrain en attente | PERF-03/04, GEO-02/04, NET-04 puis avatars/rendu |
+| 28/12/2026 Alpha 10 | LODs, budget géométrie, creux/coupes, optimisation, diagnostic bounds — commit 1d0690c | CI, Windows, Pages OK ; live partiel confirmé, voir compteurs ci-dessus | Sculpties, lointain, mer/EEP, test froid |
+| 28/12/2026 Alpha 11 | Horizon marin, snapshot environnement, qualité/LOD/sculpt, diagnostic erreurs, veille LibreMetaverse | 13 tests Python + Node et syntaxe OK ; compilation et rendu live à vérifier | Test froid, GEO-04 via LibreMetaverse et Firestorm |
 
 **Règle de fin de session :** mettre à jour ce journal et la checklist dans le même dépôt. Les prochains chats ne doivent pas dépendre de la mémoire de conversation.

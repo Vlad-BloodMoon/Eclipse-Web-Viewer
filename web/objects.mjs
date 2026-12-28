@@ -141,7 +141,7 @@ export function buildObjects(store,width,height,{bounds=true,markers=true,agent=
 // Render batches grouped by actual face texture; mesh LODs are decoded by
 // assets.mjs. Unsupported parametric shapes keep the explicit bounds option.
 export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),limit=240000}={}){
- const groups=new Map(),alphaGroups=new Set();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0;
+ const groups=new Map(),alphaGroups=new Set();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
  const order=[];
  for(const o of store.items.values()){
    const t=world(o,store.items);if(!t)continue;
@@ -155,7 +155,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    // Large nearby objects and objects in front of the camera receive assets
    // first. Behind-camera objects still render and can be prefetched later.
    const priority=Math.max(0,distance-radius)+(dot<-.2?view.far:dot<.4?view.far*.35:0);
-   order.push({o,t,distance,priority});
+   const avatarDistance=position?Math.hypot(...t.pos.map((v,i)=>v-position[i])):distance;order.push({o,t,distance:Math.min(distance,avatarDistance),priority});
  }
  // Render actual mesh assets before tessellated sculpties or diagnostic boxes.
  // Reserve a useful share of the scene budget for ordinary prims/sculpts.
@@ -170,9 +170,9 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   if(loaded){
     meshCandidates++;
     const levels=[loaded,...(loaded.alternatives??[])],angular=Math.max(...o.scale)/Math.max(1,distance);
-    const preferred=angular>.35?0:angular>.12?1:angular>.045?2:3;
+    const preferred=angular>.13?0:angular>.045?1:angular>.015?2:3;
     const available=Math.min(limit-triangles,meshBudget-meshTriangles);
-    const preferredLevels=levels.slice(Math.min(preferred,levels.length-1)),fair=Math.min(available,Math.max(512,available/Math.max(1,remainingMeshes--)*2));
+    const preferredLevels=levels.slice(Math.min(preferred,levels.length-1)),share=available/Math.max(1,remainingMeshes--),fair=Math.min(available,Math.max(1024,share*3,angular>.13?meshBudget*.12:0));
     const chosen=preferredLevels.find(level=>level.triangles<=fair)
        ??levels.find(level=>level.triangles<=fair)
        ??preferredLevels.find(level=>level.triangles<=available)
@@ -186,10 +186,10 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    if(!sculpts.has(o.sculptId))request('sculpt',o.sculptId,priority-10);
    if(image){
     const angular=Math.max(...o.scale)/Math.max(1,distance);
-    let detail=angular>.5?32:angular>.15?16:angular>.05?8:4;
+    let detail=angular>.18?32:angular>.065?16:angular>.025?8:6;
     // Keep room for remaining objects; lower sculpt resolution, not partial meshes.
     const share=Math.max(32,(limit-triangles)/Math.max(1,order.length-rendered-skipped));
-    while(detail>4&&detail*detail*2>share*4)detail/=2;
+    while(detail>6&&detail*detail*2>share*(angular>.065?12:5))detail=detail>8?detail/2:6;
     const key=o.sculptId+':'+o.sculptType+':'+detail;
     if(!sculptGeometry.has(key)){try{if(sculptGeometry.size>=1024)sculptGeometry.delete(sculptGeometry.keys().next().value);sculptGeometry.set(key,sculptMesh(image,o.sculptType,detail));}catch{sculptGeometry.set(key,null);}}
     loaded=sculptGeometry.get(key);
@@ -225,7 +225,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    const id=texture||'';if(f.color[3]<.995)alphaGroups.add(id);const indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
    const n=indices?.length??3;
 
-   let arr=groups.get(id);if(!arr){if(groups.size>=768){skipped++;continue;}arr=[];groups.set(id,arr);}
+   let arr=groups.get(id);if(!arr){if(groups.size>=1024){materialDeferred++;continue;}arr=[];groups.set(id,arr);}
    const co=Math.cos(f.rotation),si=Math.sin(f.rotation),[red,green,blue,opacity]=f.color;
    for(let j=0;j<n;j+=3){
     const i0=indices?indices[j]:0,i1=indices?indices[j+1]:1,i2=indices?indices[j+2]:2;
@@ -249,7 +249,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   }
   if(drawn){rendered++;if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
  }
- return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,errors:store.errors};
+ return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }
 
 

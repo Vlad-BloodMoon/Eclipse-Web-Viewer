@@ -20,7 +20,7 @@ jobs:
             echo
             echo 'Review releases and commits for relevant OpenSimulator, rendering, protocol and security changes. Do not merge automatically.'
             echo
-            for repo in FirestormViewer/phoenix-firestorm Aurora-Viewer/Aurora-Viewer opensim/opensim secondlife/viewer gfx-rs/wgpu; do
+            for repo in FirestormViewer/phoenix-firestorm Aurora-Viewer/Aurora-Viewer opensim/opensim cinderblocks/libremetaverse secondlife/viewer gfx-rs/wgpu; do
               echo "## [$repo](https://github.com/$repo)"
               branch="$(gh api "repos/$repo" --jq .default_branch)"
               head="$(gh api "repos/$repo/commits/$branch" --jq .sha)"
