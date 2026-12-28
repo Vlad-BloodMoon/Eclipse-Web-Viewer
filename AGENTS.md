@@ -1,0 +1,19 @@
+# AGENTS.md — Eclipse Web Viewer
+
+## Reprise obligatoire
+Avant toute modification, lire [TODO.md](TODO.md) (objectif, état détaillé, backlog, journal et prochaine action), [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), vérifier le HEAD de `main` et les derniers résultats CI. Le dépôt GitHub public est la source de vérité, pas un ancien dossier local ni un historique de chat.
+
+## Direction produit
+La phase en cours vise le **clone web fonctionnel de Firestorm** : rendu de la vraie scène OpenSimulator, parité des fonctions et de l'ergonomie avec Firestorm, sans nouvelle identité graphique Eclipse avant acceptation de la parité par le mainteneur. Réutiliser uniquement les sources/ressources autorisées, avec notices et licences compatibles ; respecter les droits sur marques et éléments tiers. Ne pas produire de fonctionnalité fictive, de rendu décoratif ou de bouton actif sans implémentation.
+
+## Architecture et contraintes
+WebGPU/WASM et traitements sur le poste client. Pas de rendu distant ou streaming, pas de service de plus sur BloodMoon sans accord. Conserver les protections réseau, sessions et permissions. Public Github Actions ; suivre les évolutions de Firestorm et autres upstreams comme décrit dans TODO.md. Ne jamais publier de secrets ni d'assets privés.
+
+## À chaque session
+1. Identifier la ou les tâches TODO concernées et la preuve de leur état actuel.
+2. Lire l'implémentation et les sources de référence appropriées ; tester et mesurer.
+3. Assurer version, compteurs, tests, documentation et notices cohérents.
+4. Mettre à jour TODO.md (statuts, résultats, versions/commit/run, limitations, retour terrain ou attente, prochaine étape). Ne jamais déclarer une fonctionnalité complète sur le seul fait qu'elle compile.
+5. Pour une nouvelle version, vérifier la compilation Windows et l'artifact correspondant au commit ; fournir le lien exact au mainteneur. Signaler les limites et toute décision non validée.
+
+Les documents de référence sont maintenus en priorité dans le dépôt pour être accessibles depuis un nouveau chat.

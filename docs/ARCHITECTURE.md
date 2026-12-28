@@ -1,5 +1,7 @@
 # Architecture and roadmap
 
+For the current implementation status, detailed Firestorm feature-parity checklist and session handover, see [TODO.md](../TODO.md). The milestones below are historical architectural context, not the current backlog. The separate Eclipse visual identity is deferred until parity is accepted.
+
 ## Non-negotiable goals
 
 - Browser-local WebGPU rendering and Rust/WebAssembly computation. No remote desktop, video streaming, GPU server or native viewer instance per connection.

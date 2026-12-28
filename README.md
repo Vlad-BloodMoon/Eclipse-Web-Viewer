@@ -2,7 +2,9 @@
 
 A browser-native, open-source 3D viewer for OpenSimulator. The goal is to keep rendering, geometry decoding and asset processing on the user's device, not on grid infrastructure.
 
-**Status: offline proof of concept.** This is not yet a working OpenSimulator viewer. The offline terrain preview uses an imported Aurora/Eclipse land LayerData decoder and OpenSimulator R32 files. WebGPU renders the actual height samples locally. The initial scene is a synthetic protocol fixture, not a live region. The local test gateway supports XML-RPC login, a minimal LLUDP circuit, region handshake and live land packets; it is not yet a full viewer. No asset fetching, avatar rendering, movement controls, chat, CAPS, voice or video streaming. The public Pages demo remains offline.
+**Status: World Alpha 10 — live OpenSimulator prototype via a local gateway.** The client receives real terrain, object updates, static meshes, sculpt maps and textures, supports basic movement and nearby chat, and renders locally using WebGPU. Avatar appearance, complete parametric geometry, materials, EEP, inventory and many other viewer functions are unfinished. The public Pages demo remains offline. Windows build and CI are green; live Alpha 10 visual validation is pending.
+
+**Project roadmap / handover:** [TODO.md](TODO.md) (French) is the authoritative feature-parity checklist, validation status and next action for every new development session. Read [AGENTS.md](AGENTS.md) before modifying the project. Firestorm is the functional reference; a separate Eclipse visual identity is deferred until the parity milestone is accepted.
 
 ## Build and run
 
@@ -38,7 +40,7 @@ GNU GPL v3. See [LICENSE](LICENSE).
 
 ## Local live terrain test
 
-The Windows Gateway workflow builds a downloadable standalone package, including the static WASM viewer. Extract the archive and follow `README-WINDOWS.txt`. For development with Python 3.12 or newer, run `python gateway/gateway.py --login-uri https://grid.example:8002/ --sim-ip 203.0.113.10` after building `dist/`. The gateway binds only to 127.0.0.1 and requires an explicit simulator allowlist. HTTPS login is preferred; an unencrypted legacy HTTP login requires both the command-line opt-in and explicit browser consent. Use a disposable test avatar, never production credentials on HTTP. No credentials in logs, URL or browser storage. The gateway has been exercised against a local mock XML-RPC/UDP simulator, not a live grid. HTTP polling is a provisional local transport; production needs a separate security and performance review before any public deployment.
+The Windows Gateway workflow builds a downloadable standalone package, including the static WASM viewer. Extract the archive and follow `README-WINDOWS.txt`. For development with Python 3.12 or newer, run `python gateway/gateway.py --login-uri https://grid.example:8002/ --sim-ip 203.0.113.10` after building `dist/`. The gateway binds only to 127.0.0.1 and requires an explicit simulator allowlist. HTTPS login is preferred; an unencrypted legacy HTTP login requires both the command-line opt-in and explicit browser consent. Use a disposable test avatar, never production credentials on HTTP. No credentials in logs, URL or browser storage. The gateway has been exercised against a local mock XML-RPC/UDP simulator and the maintainer's live OpenSimulator test region; individual alpha features still require live validation. HTTP polling is a provisional local transport; production needs a separate security and performance review before any public deployment.
 
 ## World alpha 2
 

@@ -1,0 +1,186 @@
+# TODO — Eclipse Web Viewer
+
+**Dernière mise à jour : 28 décembre 2026 — World Alpha 10.**  
+**Ce fichier est la source de vérité pour reprendre le développement dans chaque nouveau chat.**
+
+## 1. Objectif et ordre des phases
+
+1. **Clone web fonctionnel de Firestorm** : viser la parité du rendu, des fonctionnalités, des menus, fenêtres, outils, raccourcis et comportements du viewer de référence sur OpenSimulator. Ne pas se contenter d'un visualiseur 3D ni de fonctions fictives.
+2. **Stabilisation et validation** sur plusieurs régions, avatars, configurations graphiques et connexions, avec des mesures comparatives Firestorm.
+3. **Identité visuelle Eclipse** : uniquement après validation de la parité de la phase 1 par le mainteneur. Aucune refonte de marque, palette ou éléments décoratifs n'est prioritaire avant cette validation.
+
+Firestorm est la référence fonctionnelle et ergonomique. Exploiter les sources publiques autorisées et compatibles (dont les définitions de menus XUI, selon leur licence), conserver leurs notices et distinguer les fonctionnalités des marques et ressources tierces. Ne pas copier de ressources propriétaires/non autorisées ni présenter Eclipse comme le produit officiel Firestorm. Pour les éléments d'interface non réutilisables, réaliser leur équivalent fonctionnel.
+
+### Contraintes impératives
+
+- Dépôt GitHub public ; compilation et publication via GitHub Actions. Ne pas déplacer vers un dépôt privé sans accord du mainteneur.
+- Rendu 3D local WebGPU, calcul client Rust/WASM et Web Workers ; pas de Firestorm distant, de streaming vidéo, de GPU serveur ou de conteneur Firestorm par utilisateur.
+- Pas de service supplémentaire sur BloodMoon en production sans validation. Le gateway local Windows est provisoire : il traduit les protocoles réseau, il ne rend pas la scène. Viser un accès navigateur sans installation à terme, mais ne pas prétendre avoir résolu les limitations UDP/CORS des navigateurs.
+- La grille conserve ses services habituels. Mesurer l'impact des connexions et des transferts ; ne pas augmenter arbitrairement la concurrence, le trafic ou les limites.
+- OpenSimulator d'abord, régions variables et Hypergrid à terme. Ne pas nuire à la compatibilité des autres grilles.
+- Utiliser des données authentiques de la grille, jamais des textures ou avatars décoratifs pour donner l'impression que le système fonctionne.
+- Ne pas désactiver les protections de sécurité ou de permissions pour faire fonctionner une fonctionnalité.
+- Suivre activement les nouvelles versions de Firestorm et les autres upstreams : voir §7.
+
+## 2. Situation au point de reprise
+
+| Élément | Information |
+|---|---|
+| Dépôt | [Vlad-BloodMoon/Eclipse-Web-Viewer](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer), branche `main` |
+| Dernière version exécutable | World Alpha 10, commit [1d0690c](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/1d0690cdc0391b370cacf1e8b5d2ecdab3b206a0) |
+| Windows | [Build #52300295920](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52300295920#artifacts), compilation réussie, artifact Eclipse-Gateway-Windows-x64 |
+| Tests CI | [Run #52300295914](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52300295914), succès |
+| Publication Pages | [Run #52300295968](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52300295968), succès ; démo hors ligne |
+| Test utilisateur | Alpha 10 en cours de test, aucune confirmation de rendu live au moment de la rédaction |
+| Scène de référence | Sandbox_BM (256 × 256 m), comparaison même avatar, position et caméra dans Firestorm et Eclipse |
+| Dernière référence observée | Firestorm 7.2.2.79439 sur la capture du mainteneur ; ce n'est pas nécessairement la version amont la plus récente |
+
+**Dernier constat Alpha 9 (capture utilisateur, une scène particulière, cache non contrôlé)** : 4299 objets dessinés, 1024 prims, 2 meshes, 815 sculpties, 2457 volumes de remplacement, 2774 formes complexes non prises en charge ; 514 textures, 39 assets mesh, 273 sculpt maps, 0 en attente, 560 hits cache disque, 52 ressources indisponibles, 45 erreurs sur 319 tentatives, HTTP moyen 190 ms, décodage 22 ms, construction de scène worker 950 ms. Ce sont des compteurs différents (assets vs instances), pas une mesure de FPS. L'amélioration des textures et du cache est visible, mais les formes, l'avatar, l'eau et l'éclairage restent très éloignés de Firestorm.
+
+**Alpha 10** : LODs présents dans les assets mesh décodés et sélectionnés selon distance/budget, allocation de géométrie privilégiant les vrais meshes, réduction adaptative du détail des sculpties, prims linéaires creux/découpés (UV/faces encore préliminaires), optimisation des transformations, volumes de remplacement masqués par défaut et translucides si activés, compteurs de géométrie. Tests synthétiques locaux et CI réussis, **validation visuelle réelle en attente**. Ne pas confondre compilation verte et parité graphique.
+
+## 3. Statuts et méthode
+
+- [x] = implémenté dans le périmètre précisément indiqué (preuve technique, pas nécessairement parité complète).
+- [~] = partiel / prototype / à compléter et tester ; ne jamais présenter comme terminé.
+- [ ] = non implémenté ou non vérifié.
+- P0 = bloquant pour le prochain jalon ; P1 = indispensable à la parité ; P2 = fonctionnalités à traiter après le socle ; P3 = identité visuelle différée.
+
+Pour chaque tâche : identifier le comportement de référence, lire le code existant et amont, définir les critères d'acceptation, développer avec limites et gestion des erreurs, ajouter un test, vérifier la compilation et demander si nécessaire un test réel. Mettre à jour le statut seulement à partir d'une preuve. Les PR/commits doivent référencer l'identifiant de tâche.
+
+## 4. Checklist de parité
+
+### Jalon A — Connexion, données et transport
+
+- [x] **NET-01** — Login XML-RPC via gateway local et circuit LLUDP authentifié, test mock et connexion réelle observée.
+- [x] **NET-02** — Handshake région, LayerData terrain, ObjectUpdate/Compressed/Terse/Kill, récupération des cache misses, AgentUpdate, chat local.
+- [x] **NET-03** — CAPS seed et récupération GetTexture/GetMesh/GetMesh2/ViewerAsset, origines autorisées et délais bornés.
+- [~] **NET-04 (P0)** — Robustesse en connexion froide/chaude, récupération des assets manquants, annulations de requêtes et reconnexion. Alpha 9 améliore fortement la situation ; expliquer les 52 indisponibles et 45 erreurs (code HTTP, type, timeout, erreur de décodage, permission, refus définitif vs réessayable).
+- [~] **NET-05 (P1)** — Transport localhost par polling ; évaluer WebSocket authentifié, débit, file d'événements et latence, sans augmenter la consommation du serveur.
+- [ ] **NET-06 (P1)** — Teleport intra-grille, destination/coordonnées, téléport home/landmark, échecs et transitions, reconfiguration du circuit/CAPS.
+- [ ] **NET-07 (P1)** — Franchissement de régions, régions voisines, child agents, varregions, coordonnées et scènes multi-régions.
+- [ ] **NET-08 (P2)** — Hypergrid et gestion multi-grilles, grille par défaut/personnalisée, arrivée/retour, restrictions de sécurité.
+- [ ] **NET-09 (P1)** — EventQueueGet et capacités restantes nécessaires à inventaire, avatar, groupes, transactions, EEP, etc.
+- [ ] **NET-10 (P2)** — Étude accès web sans exécutable installé : transport compatible navigateur et passerelle réseau légère ; chiffrer/mesurer les coûts avant toute proposition d'hébergement.
+
+### Jalon B — Performance et fidélité géométrique (priorité actuelle)
+
+- [x] **PERF-01** — WebGPU local, worker de scène, réutilisation des batches statiques, cache local borné, file d'assets priorisée et concurrency limitée.
+- [x] **PERF-02** — Throttle LLUDP configurable, rayon de rendu réglable, priorisation caméra, annulations, backpressure et cache disque sans identifiants de connexion.
+- [~] **PERF-03 (P0)** — Mesurer Alpha 10 en scène réelle. Vérifier durée de première connexion, temps avant environnement identifiable, textures 90 %, frame rate et fluidité caméra, charge CPU/RAM/GPU, trafic et taux d'échec. Comparaison Firestorm même PC/région/distance, cache froid puis chaud.
+- [~] **PERF-04 (P0)** — Budget de triangles et LOD dynamiques : Alpha 10 privilégie les meshes, sculpts adaptatifs, diagnostic des déférés ; valider qu'aucune géométrie proche ne disparaît et que les LODs ne dégradent pas les scènes au premier plan.
+- [ ] **PERF-05 (P0)** — Optimiser rebuilds du worker (950 ms observés Alpha 9) : cache par objet/forme, mises à jour incrémentales et spatiales, instancing/batching, culling caméra/frustum ; mesurer avant/après, ne reconstruire que la partie modifiée.
+- [ ] **PERF-06 (P1)** — Préchargement priorisé, gestion cache texture/mesh/LOD, mipmaps, compression et éviction GPU ; pas de régression mémoire, pas d'assets manquants silencieux.
+- [ ] **PERF-07 (P1)** — HUD diagnostics FPS, frametime, mémoire, nombre de draw calls, triangles, erreurs par type, temps login/rez, transferts/s. Export local anonymisé pour comparaison.
+- [ ] **PERF-08 (P1)** — Régions denses : bâtiments, magasins, forêt, avatars nombreux, meshes lourds. Tests de stabilité longs et simulation réseau lent ; mesurer aussi impact grid.
+
+- [x] **GEO-01** — Terrain réel LLUDP/R32, dimensions variables en prévisualisation, relief local.
+- [~] **GEO-02 (P0)** — Meshes statiques : LLSD, indices, positions, textures UV et LOD fournis ; vérifier affichage de toutes les instances, normals, winding, échelles et placement lié.
+- [~] **GEO-03 (P0)** — Prims linéaires : cube, cylindre, triangle, taper, shear, twist, path cuts, hollow/profile cuts Alpha 10 ; améliorer correspondance exacte des UV et numéros de faces, profils triangulaires et holes.
+- [ ] **GEO-04 (P0)** — Prims à chemin circulaire/courbe (torus, tube, ring, sphere, cuts, hollow, radius offset, skew/revolutions/twist/taper et flexible prims). Portage/validation des algorithmes amont, fixtures de référence et comparaison réelle.
+- [~] **GEO-05 (P0)** — Sculpties : RGB réel, seams, mirror/invert, LOD ; vérifier reconstruction, orientation, couture, UV, lissage et alpha ; comparaison globe et panneaux de Sandbox_BM.
+- [~] **GEO-06 (P1)** — Transformations linksets parent/enfant, rotations, position et scale ; cas de liens imbriqués, mises à jour et mouvement, attachments/HUDs, visibilité et culling.
+- [ ] **GEO-07 (P1)** — Textes flottants, noms, particules, texture animée/scroll, objets flexibles et media surfaces, scripts visuels.
+- [ ] **GEO-08 (P1)** — Picking par face/objet, sélection, focus, collisions/mesures et affichage correct des surfaces proches. Les bounds sont seulement un diagnostic, jamais un substitut à une fonction terminée.
+
+### Jalon C — Rendu graphique
+
+- [~] **REN-01 (P0)** — Textures réelles JPEG2000 → PNG local ; paramètres par face (couleur, répétition, offset, rotation, fullbright) présents mais projection UV et mapping incomplets. Vérifier affiches lisibles, surfaces sans déformation, alpha et couleurs comparés à Firestorm.
+- [~] **REN-02 (P0)** — Transparence : alpha par texture + face, OIT pondérée Alpha 9, opaque d'abord. Vérifier transparent/invisible, cutout/alpha-mask, blend, profondeur, occlusion, objets superposés, vitres et cheveux. Implémenter semantics matériaux Firestorm, distinction alpha mask/blend, seuil.
+- [~] **REN-03 (P1)** — Terrain texturé réel ; mélange d'élévation simplifié. Rendu multi-textures/parcelles, transitions, UV et échelle exactes ; varregions.
+- [~] **REN-04 (P1)** — Eau : hauteur réelle et surface simplifiée ; ajouter horizon marin, lumière, transparence, réflexion/refraction appropriées, paramètres EEP.
+- [ ] **REN-05 (P1)** — EEP / WindLight : ciel réel, soleil/lune, nuages, ambiance, cycle de journée, environnement région/parcelle/personnel, sélection presets, mise à jour.
+- [ ] **REN-06 (P1)** — Éclairage réaliste : normals lissées/plates, lumière directionnelle, lumière locale, attenuation, emissive/fullbright, gamma/espace colorimétrique cohérent, tonemapping.
+- [ ] **REN-07 (P1)** — Matériaux legacy : normal/specular maps, shininess, bump, alpha, matériaux par face.
+- [ ] **REN-08 (P1)** — PBR/glTF : matériaux et textures, metallic/roughness, normal, emissive, occlusion, alpha mode, double face, environnement/reflection probes selon capacités OpenSim.
+- [ ] **REN-09 (P1)** — Ombres, antialiasing, AO si supportée, qualité/réglages GPU, profils de performances et fallback approprié.
+- [ ] **REN-10 (P1)** — Caméra Firestorm : perspective, position/offset, orbite, pan/zoom, suivi, focus objet/avatar, mouselook, presets, raccourcis ; vérifier même angle et échelle dans les captures.
+
+### Jalon D — Avatars et présence (indispensable, aucun avatar décoratif)
+
+- [~] **AVA-01 (P0)** — Détection positions/UUID avatars, marqueur ellipsoïde temporaire ; remplacer ce marqueur par les données réelles.
+- [ ] **AVA-02 (P0)** — Récupérer appearance, wearables, visual params, baked textures, attachments via protocoles/caps pertinents ; distinguer avatar classique et mesh.
+- [ ] **AVA-03 (P0)** — Squelette riggé, weights, bind poses, skinning, formes/morphs, Bento ; rendu mesh body, tête, cheveux, vêtements réels, textures alpha.
+- [ ] **AVA-04 (P1)** — Animations authentiques : marche, course, fly, sit, jump, AO, animations des scripts, interpolation, synchronisation.
+- [ ] **AVA-05 (P1)** — Attachments riggés/non riggés, HUDs, points d'attache, visibilité, interaction ; rez/detach/attach.
+- [ ] **AVA-06 (P1)** — Nom, display name, group title, profil, inspecter, context menu, positions autres avatars et distance.
+- [ ] **AVA-07 (P1)** — Apparence, modifier tenue, changer outfit, rebake, sauvegarder état ; compatibilité OpenSimulator.
+
+### Jalon E — Interface et commandes de référence Firestorm
+
+- [~] **UI-01 (P1)** — Barre de menus actuelle (Avatar/Comm/World/Build/Content/Help/Advanced), commandes partiellement reliées. Inventorier menus et sous-menus de la version upstream choisie, leurs permissions, raccourcis et actions ; viser équivalence fonctionnelle de tous les groupes, y compris Développeurs.
+- [~] **UI-02 (P1)** — Barre de statut/position, chat, barre d'outils et fenêtres déplaçables. Compléter navigation/home/back, favoris, recherches, monnaie, indicateurs, notification et états réseau.
+- [~] **UI-03 (P1)** — Déplacement WASD/ZQSD, jump et panneaux de caméra ; ajouter marcher/courir/voler/s'asseoir/se relever, contrôles et gestes compatibles, souris et clavier.
+- [~] **UI-04 (P1)** — Preferences graphiques de base ; reproduire les fonctions des catégories de référence (général, graphique, audio, chat, réseau, contrôle, caméra, confidentialité, notifications…), sauvegarde locale, restauration de valeurs.
+- [~] **UI-05 (P1)** — Mini-map et Area Search prototypes sur objets reçus ; nom/description/propriétaire, filtres, survol, distances, avatars/objets, téléport/focus selon permissions.
+- [ ] **UI-06 (P1)** — Barre d'outils personnalisable, menus contextuels objets/avatars/terrain/inventaire, raccourcis, fenêtres dockables, redimensionnement, état persistant.
+- [ ] **UI-07 (P1)** — Inventaire interactions, fenêtres IM/groupes, profils, carte du monde, construction, capture d'écran, favoris, media, aide et notifications. Chaque bouton doit déclencher une vraie action ou être marqué non implémenté.
+- [ ] **UI-08 (P1)** — Localisation FR/EN en priorité, autres langues ensuite, accessibilité clavier, focus, tailles et contraste. Ne pas investir dans une nouvelle identité avant la parité.
+- [ ] **UI-09 (P2)** — Registre de parité des menus : pour chaque entrée upstream pertinente, référence, action web équivalente, état, raccourci, test et restriction OpenSim. Vérifier avec le mainteneur.
+
+### Jalon F — Fonctionnalités OpenSimulator
+
+- [~] **FUNC-01 (P1)** — Chat à proximité canal 0 en émission/réception ; historique, noms, whisper/say/shout, timestamps, survol, notifications, liens et traductions si applicable.
+- [ ] **FUNC-02 (P1)** — IM privés, conversations de groupe et ad-hoc, notifications hors ligne, listes d'amis, présence, permissions, mute/block.
+- [ ] **FUNC-03 (P1)** — Inventaire réel (dossiers, items, recherche, drag/drop, wear, rez, take, copy, move, delete, trash, permissions, library, outfits), notecards et landmarks.
+- [ ] **FUNC-04 (P1)** — Carte monde, recherche de lieux/personnes/groupes, landmarks, coordonnées, parcelles/régions, téléport et historique.
+- [ ] **FUNC-05 (P1)** — Construction : créer/modifier prims, position/rotation/scale, gizmos, sélection face, textures/materials, link/unlink, permissions, undo/redo, scripts, objets, parcelles.
+- [ ] **FUNC-06 (P1)** — Script dialogue, llDialog, touches, menus scriptés, objets interactifs, sit targets, permissions de script et notifications ; tester le traducteur réel de Sandbox_BM sans données factices.
+- [ ] **FUNC-07 (P1)** — Audio sons, streams parcelle, media et réglages audio ; voix WebRTC compatible BloodMoon/WolfVoice et OpenSimulator, proximité, 3D, mute, appels privés/groupes.
+- [ ] **FUNC-08 (P2)** — Upload mesh, texture, animation, sons, cost/permissions, imports/exports autorisés, snapshots.
+- [ ] **FUNC-09 (P1)** — Économie réelle (BM$ et autres grilles), solde, paiements et transactions, respect des options serveur et parcours d'achat externe lorsqu'imposé ; aucune transaction simulée présentée comme réelle.
+- [ ] **FUNC-10 (P2)** — Marketplace, profils, groupes, rôles, notices, amis, événements, parcel/land management, estate tools pour utilisateurs autorisés, gestion grille.
+- [ ] **FUNC-11 (P2)** — Gestures, AO, outils avancés utiles de Firestorm, debug settings et developer tools ; étudier compatibilité Web et OpenSimulator.
+
+### Jalon G — Sécurité, livraison, maintenance
+
+- [x] **SEC-01** — Gateway loopback et origine/CAPS allowlist, sessions bornées, opt-in explicite HTTP historique, cache local indépendant des mots de passe et URLs CAPS.
+- [ ] **SEC-02 (P1)** — Audit avant diffusion publique : authentification, TLS, CORS/origin, CSRF, SSRF, ressources malformées, limites décompression/CPU/RAM/disque, données de cache et session, isolation et révocation. Préférer HTTPS ; test HTTP avec compte jetable.
+- [ ] **SEC-03 (P1)** — Vérifier toutes les permissions d'action : modifier, prendre, donner, payer, upload, estate, identité et inventaire doivent être autorisés par le serveur ; ne pas contourner.
+- [~] **REL-01** — CI Rust/WASM, Node, Python et Windows packaging, Pages, upstream-watch. Conserver builds reproductibles et version cohérente gateway/UI.
+- [ ] **REL-02 (P1)** — Tests end-to-end automatisés mock + scénarios réels contrôlés, matrices Firefox/Chromium/Edge/WebGPU et OS, test absence WebGPU, packaging Windows/Linux/macOS selon ressources.
+- [ ] **REL-03 (P1)** — Release versionnée, changelog, documentation utilisateur, mise à jour simple, retour arrière, validation de l'artifact avant annoncer disponible.
+- [ ] **REL-04 (P2)** — Usage quotidien pilote, bug reports anonymisés, benchmark/scénarios de régression, montée en charge mesurée et plan de déploiement.
+- [ ] **BRAND-01 (P3)** — **Identité visuelle Eclipse : reportée.** Seulement après acceptation de la parité Firestorm ; préserver toutes les fonctions, positions/ergonomie utiles, et décider avec le mainteneur.
+
+## 5. Prochaine action concrète
+
+1. Attendre le retour **Alpha 10** du mainteneur (captures et panneau World information).
+2. Comparer à Alpha 9 : meshes dessinés / instances chargées, LODs réduits, géométrie différée, prims/sculpties, triangles, erreurs/indisponibles, rebuild worker et stabilité caméra.
+3. Si les objets sont invisibles à cause de la nouvelle option, basculer `Preferences > Graphics > Show bounds for unsupported shapes` pour identifier les volumes diagnostiques. Ne pas assimiler leur disparition à un décodage réussi.
+4. Si budget/LOD problématique, prioriser PERF-04/GEO-02 ; sinon analyser les formes courbes de GEO-04 en utilisant les algorithmes amont appropriés. Examiner en parallèle la cause des textures/ressources indisponibles (NET-04).
+5. Poursuivre vers AVA-02/03 et REN-02/05/06 pour s'approcher visuellement de la scène Firestorm. Ne pas consacrer le prochain jalon à la décoration de l'interface.
+
+## 6. Procédure de validation / reprise
+
+- Toujours lire ce fichier, `AGENTS.md`, `README.md`, `docs/ARCHITECTURE.md` et les commits récents sur la branche principale. Ne pas repartir d'un ancien prototype local ; vérifier le HEAD distant.
+- Localiser les sources : `gateway/` (réseau, assets, packaging), `web/objects.mjs` (prims, transforms, batches, LOD), `web/assets.mjs` (LLSD mesh et file d'assets), `web/sculpt.mjs`, `web/scene-engine.mjs` / `scene-worker.mjs`, `web/viewer.mjs` (rendu), `web/terrain.mjs`, `web/live.mjs`, `web/workspace.mjs` / `index.html` / `style.css`, `crates/eclipse-core` (Rust/WASM).
+- Exécuter les tests adaptés : `cargo test --locked --manifest-path crates/eclipse-core/Cargo.toml`, `bash scripts/build.sh`, `node scripts/test-math.mjs`, `node scripts/test-terrain.mjs`, `node scripts/test-assets.mjs`, `node scripts/test-objects.mjs`, `python -m unittest discover -s gateway -p 'test_*.py'`.
+- Pour une nouvelle version exécutable : aligner `VERSION` gateway, vérification de version dans le client, About/footer, README. Vérifier les workflows et récupérer le lien du run Windows **du bon commit**. Ne pas annoncer un build terminé avant succès et présence de l'artifact.
+- Installer en extrayant l'archive entière dans un dossier distinct, arrêter l'ancienne passerelle (Ctrl+C), lancer `EclipseGateway.exe` selon les paramètres de grille approuvés par le mainteneur, ouvrir `http://127.0.0.1:8765/`. Garder le cache par défaut pour le test chaud. Le login HTTP historique ne protège pas le hash : compte test et consentement, préférer HTTPS.
+- Protocole comparatif : même PC, navigateur, région, avatar, position, caméra/draw distance, réglages aussi comparables que possible. Faire cache chaud et cache froid séparément (ne pas effacer le cache sans accord ; utiliser un profil/cache test). Capturer à intervalles réguliers et relever les outils de performance. Comparer image et métriques Firestorm sans promettre d'avance un délai ou des FPS.
+- À chaque session de développement, ajouter au journal ci-dessous version, commit/run, tâches, résultat tests, défauts connus, retour terrain (ou « en attente ») et prochaine action. Aucun secret, mot de passe, token, log non expurgé ou asset de résident dans le dépôt public.
+
+## 7. Suivi Firestorm et upstreams
+
+Le workflow [Upstream Review Watch](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/workflows/upstream-watch.yml) tourne chaque lundi et à la demande : Firestorm, Aurora, OpenSimulator, Second Life Viewer et wgpu. Il collecte des références, **pas** des mises à jour automatiques.
+
+- [x] **UP-01** — Workflow de veille hebdomadaire existant.
+- [ ] **UP-02 (P1)** — Choisir et noter une version Firestorm de référence récente compatible OpenSim ; inventorier menus, capacités, rendu et nouvelles fonctions. La capture 7.2.2 n'est qu'un témoin.
+- [ ] **UP-03 (P1)** — Après chaque nouvelle version upstream, lire release notes/diff, distinguer fonctionnalités OpenSim et spécifiques Second Life, classer sécurité/compatibilité/performance/nouvelles fonctions. Ajouter des tâches datées, référence amont, tests, priorité et état ; adapter régulièrement.
+- [ ] **UP-04 (P1)** — Tenir matrice de compatibilité et provenance/licences des ports ; pas de fusion aveugle, pas de copie d'artwork non autorisé, conserver NOTICE.
+- [ ] **UP-05 (P1)** — Formaliser les versions de compatibilité Eclipse et les écarts résiduels ; garder une queue de mise à jour traitée à chaque cycle.
+
+Format d'entrée : date | upstream/version/commit | changement | pertinence OpenSim/Web | tâche | test/état.
+
+## 8. Journal de reprise
+
+| Date / version | Livraison | Validation réelle / limite | Suite |
+|---|---|---|---|
+| 28/12/2026 Alpha 1–3 | WebGPU, terrain R32/LLUDP, connexion réelle, objets basiques, mouvement, chat, menus | Terrain et login vus par le mainteneur ; rendu très rudimentaire | Assets |
+| 28/12/2026 Alpha 4–5 | CAPS, textures/meshes statiques, cache et file d'assets | Objets/textures arrivent, très lentement | Débit, diagnostics |
+| 28/12/2026 Alpha 6–7 | Throttle, draw distance, worker, batches, annulation | Chargement lent et erreurs Windows ; correction de déconnexions locales | Sculpties, délais |
+| 28/12/2026 Alpha 8–9 | Sculpties, prims linéaires, backpressure/cache, transparence pondérée | Meilleur chargement ; toujours beaucoup de bounds, avatar non rendu, erreurs résiduelles | Géométrie réelle |
+| 28/12/2026 Alpha 10 | LODs, budget géométrie, creux/coupes, optimisation, diagnostic bounds — commit 1d0690c | CI, Windows, Pages OK ; retour terrain en attente | PERF-03/04, GEO-02/04, NET-04 puis avatars/rendu |
+
+**Règle de fin de session :** mettre à jour ce journal et la checklist dans le même dépôt. Les prochains chats ne doivent pas dépendre de la mémoire de conversation.
