@@ -39,3 +39,21 @@ while(releases.length){releases.shift()();await new Promise(r=>setImmediate(r));
 assert.equal(loader.pending.size,0);
 loader.stop();
 console.log('Asset priority, deduplication and immediate bounded queue dispatch passed');
+
+
+// A crowded region must not request or build objects outside draw distance.
+const crowded=new ObjectStore();
+for(let i=0;i<5000;i++){
+ const near=i<100, x=near?100+i*.01:240;
+ crowded.items.set(i+1,{id:i+1,pcode:9,state:0,scale:[2,2,2],pos:[x,100,25],rot:[0,0,0,1],parent:0,sculpt:true,meshId:'abc',faces});
+}
+const begin=performance.now(), all=buildTexturedObjects(crowded,256,256,{meshes:new Map([['abc',decoded]])}), fullTime=performance.now()-begin;
+const start=performance.now(), close=buildTexturedObjects(crowded,256,256,{meshes:new Map([['abc',decoded]]),view:{eye:[100,100,25],anchor:[100,100,25],at:[1,0,0],far:64}}), closeTime=performance.now()-start;
+assert.equal(all.rendered,5000);assert.equal(close.rendered,100);assert.equal(close.culled,4900);
+console.log('Draw-distance fixture: '+all.rendered+' → '+close.rendered+' objects; local geometry '+fullTime.toFixed(1)+' → '+closeTime.toFixed(1)+' ms (synthetic only)');
+const replacement=new AssetLoader({},()=>{},()=>{},1);
+replacement.ready=true;replacement.fetch=async()=>{};
+replacement.beginFrame();replacement.request('texture',ids[0],0);replacement.endFrame();
+replacement.beginFrame();replacement.request('texture',ids[1],0);replacement.endFrame();
+assert(!replacement.pending.has('texture'+ids[0]));assert(replacement.pending.has('texture'+ids[1]));replacement.stop();
+console.log('Obsolete queued resources removed when the camera changes');

@@ -90,14 +90,22 @@ def use_circuit(code, session, agent):
 def agent_movement(code, agent, session):
     return agent.bytes+session.bytes+struct.pack('<I',code)
 
-def agent_throttle(code, agent, session):
-    return agent_movement(code,agent,session)+struct.pack('<IB7f',0,28,64000.,128000.,1000.,1000.,64000.,8000.,8000.)
+def agent_throttle(code, agent, session, bandwidth_kbps=1500):
+    # LLUDP bandwidth is in bits/s. HTTP CAPS carry textures and meshes,
+    # leaving most of this ordinary viewer budget available to scene updates.
+    total=bandwidth_kbps*1000.
+    weights=(.12,.15,.01,.01,.65,.03,.03)
+    return agent_movement(code,agent,session)+struct.pack('<IB7f',0,28,*(total*w for w in weights))
 
-def agent_update(agent, session, position, controls=0, heading=0.):
-    # Body/head packed quaternion and camera axes in simulator Z-up space.
+def agent_update(agent, session, position, controls=0, heading=0., view=None):
     a=math.cos(heading); b=math.sin(heading); q=math.sin(heading/2.)
     if math.cos(heading/2.)<0: q=-q
-    return agent.bytes+session.bytes+struct.pack('<6fB12ffIB',0.,0.,q,0.,0.,q,0,*position,a,b,0.,-b,a,0.,0.,0.,1.,256.,controls,0)
+    center,at,far=view if view else (position,(a,b,0.),64.)
+    # Camera left and up are orthonormal in simulator Z-up coordinates.
+    norm=math.hypot(at[0],at[1])
+    left=(-at[1]/norm,at[0]/norm,0.) if norm>.0001 else (-b,a,0.)
+    up=(at[1]*left[2]-at[2]*left[1],at[2]*left[0]-at[0]*left[2],at[0]*left[1]-at[1]*left[0])
+    return agent.bytes+session.bytes+struct.pack('<6fB12ffIB',0.,0.,q,0.,0.,q,0,*center,*at,*left,*up,far,controls,0)
 
 def terrain_body(body):
     if len(body)<3: return None
@@ -140,3 +148,4 @@ def region_terrain(body,name_end):
     values=struct.unpack_from('<8f',body,p+64)
     if not all(math.isfinite(x) for x in values): return None
     return {'textures':ids,'start':list(values[:4]),'range':list(values[4:])}
+

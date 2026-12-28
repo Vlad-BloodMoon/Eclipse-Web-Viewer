@@ -53,17 +53,19 @@ export async function decodeMesh(bytes){
 }
 
 export class AssetLoader {
- constructor(auth,onChange,onTexture,concurrency=4){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.meshes=new Map();this.textures=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;}
+ constructor(auth,onChange,onTexture,concurrency=4){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.meshes=new Map();this.textures=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;}
  request(kind,id,priority=0){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
    const map=kind==='mesh'?this.meshes:this.textures,key=kind+id;
    if(map.has(id))return;
    const queued=this.queue.get(key);
-   if(queued){queued.priority=Math.min(queued.priority,priority);return;}
+   if(queued){queued.priority=queued.frame===this.frame?Math.min(queued.priority,priority):priority;queued.frame=this.frame;return;}
    if(this.pending.has(key)||this.pending.size>=2048||map.size+this.pending.size>=3072)return;
-   this.pending.add(key);this.queue.set(key,{kind,id,key,priority});
+   this.pending.add(key);this.queue.set(key,{kind,id,key,priority,frame:this.frame});
    this.schedule();
  }
+ beginFrame(){this.frame++;for(const key of this.queue.keys())this.pending.delete(key);this.queue.clear();}
+ endFrame(){for(const [key,item] of this.queue){if(item.frame!==this.frame){this.queue.delete(key);this.pending.delete(key);}}this.schedule();}
  schedule(){if(this.scheduled||this.closed)return;this.scheduled=true;queueMicrotask(()=>{this.scheduled=false;this.pump();});}
  pump(){
    while(!this.closed&&this.active<this.concurrency&&this.queue.size){
@@ -93,3 +95,4 @@ export class AssetLoader {
  }
  stop(){this.closed=true;this.abort.abort();this.queue.clear();this.pending.clear();this.meshes.clear();this.textures.clear();}
 }
+

@@ -135,8 +135,11 @@ class Assets:
         self.config=config; self.seed=seed; self.caps={}; self.ready=False; self.lock=threading.Lock()
         self.slots=threading.BoundedSemaphore(CONCURRENT_ASSETS); self.cache=collections.OrderedDict(); self.bytes=0
         self.disk=DiskCache(config.asset_cache,config.login_uri+"|"+str(agent)) if agent and getattr(config,"asset_cache",None) else None
-        self.disk_hits=0
+        self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
+    def metrics(self):
+        with self.lock:
+            return dict(downloads=self.downloads,transferMs=round(1000*self.transfer_seconds/max(1,self.downloads)),decodeMs=round(1000*self.decode_seconds/max(1,self.downloads)),downloadBytes=self.download_bytes)
     def negotiate(self):
         if not self.seed: raise AssetError('Grid returned no seed capability.')
         url=checked_url(self.config,self.seed)
@@ -173,9 +176,14 @@ class Assets:
             query.append(('texture_id' if kind=='texture' else 'mesh_id',str(ident)))
             target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
             req=urllib.request.Request(checked_url(self.config,target),headers={'Accept-Encoding':'identity'})
+            start=time.monotonic()
             with self.opener.open(req,timeout=10) as response:
                 raw=read_limited(response,MAX_ASSET)
+            transferred=time.monotonic()
             data=texture_png(raw) if kind=='texture' else raw
+            decoded=time.monotonic()
+            with self.lock:
+                self.downloads+=1; self.transfer_seconds+=transferred-start; self.decode_seconds+=decoded-transferred; self.download_bytes+=len(raw)
             if len(data)>MAX_ASSET: raise AssetError('Converted asset exceeds size limit.')
             with self.lock:
                 if key not in self.cache:
@@ -186,4 +194,5 @@ class Assets:
             return data
         finally:
             self.slots.release()
+
 

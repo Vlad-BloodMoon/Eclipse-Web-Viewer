@@ -42,7 +42,7 @@ async function start() {
   }
   function setTerrainTextures(config,w,h){terrainConfig=config?{...config,w,h}:null;terrainBinding=null;invalidate();}
   const makeBuffer=(vertices)=>{if(!vertices.length)return null;const b=device.createBuffer({size:vertices.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});device.queue.writeBuffer(b,0,vertices);return b;};
-  function uploadObjects(result){for(const b of batches)b.buffer?.destroy();batches=result.batches.map(b=>({id:b.id,buffer:makeBuffer(b.vertices),count:b.vertices.length/9}));document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+result.proxies+' bounds';document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+' meshes · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped'+(result.errors?' · '+result.errors+' decode errors':'');invalidate();}
+  function uploadObjects(result){for(const b of batches)b.buffer?.destroy();batches=result.batches.map(b=>({id:b.id,buffer:makeBuffer(b.vertices),count:b.vertices.length/9}));document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+result.proxies+' bounds';document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+' meshes · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped · '+(result.culled??0)+' outside draw distance'+(result.errors?' · '+result.errors+' decode errors':'');invalidate();}
   function setWater(w,h,y){waterBuffer?.destroy();waterBuffer=null;waterCount=0;if(!Number.isFinite(y))return;const a=(w-1)/2,b=(h-1)/2,c=[.12,.43,.58],p=[[-a,y,-b],[a,y,-b],[a,y,b],[-a,y,b]];waterBuffer=makeBuffer(new Float32Array([0,1,2,0,2,3].flatMap(i=>[...p[i],...c])));waterCount=6;invalidate();}
   function focusPosition(pos,w,h,heading){liveHome={distance:8,yaw:Number.isFinite(heading)?heading-Math.PI/2:.75,pitch:.32,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;initial();invalidate();}
   function focusObject(pos,w,h){camera.target=[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]];camera.distance=18;invalidate();}
@@ -128,6 +128,12 @@ async function start() {
 
   let depth, width=0, height=0;
   let scheduled=false;
+  function viewState(w,h){
+    const {yaw,pitch,distance,target}=camera;
+    const dx=Math.cos(pitch)*Math.sin(yaw),dy=Math.sin(pitch),dz=Math.cos(pitch)*Math.cos(yaw);
+    const toSim=p=>[p[0]+(w-1)/2,(h-1)/2-p[2],p[1]];
+    return {eye:toSim([target[0]+distance*dx,target[1]+distance*dy,target[2]+distance*dz]),anchor:toSim(target),at:[-dx,dz,-dy],far:Number(document.querySelector('#draw-distance').value)};
+  }
   function draw() {
     scheduled=false;
     if (!alive) return;
@@ -189,7 +195,8 @@ async function start() {
   sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
   invalidate();
-  activateLive(core,{uploadScene,uploadObjects,setWater,setTexture,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
+  activateLive(core,{viewState,uploadScene,uploadObjects,setWater,setTexture,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});
+
 

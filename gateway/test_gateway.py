@@ -49,6 +49,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<I',body,len(body)-5)[0],5)
         self.assertAlmostEqual(struct.unpack_from('<f',body,40)[0],__import__('math').sin(.5),places=6)
 
+    def test_throttle_and_camera(self):
+        agent,session=uuid.uuid4(),uuid.uuid4()
+        raw=udp.agent_throttle(23,agent,session)
+        self.assertEqual(raw[:36],udp.agent_movement(23,agent,session))
+        flags,size,*rates=struct.unpack_from('<IB7f',raw,36)
+        self.assertEqual(size,28);self.assertAlmostEqual(sum(rates),1500000)
+        self.assertAlmostEqual(rates[4],975000)
+        view=((80.,90.,25.),(0.,1.,0.),96.)
+        body=udp.agent_update(agent,session,(10.,20.,30.),0,0.,view)
+        data=struct.unpack_from('<6fB12ffIB',body,32)
+        self.assertEqual(data[7:10],view[0])
+        self.assertEqual(data[10:13],view[1])
+        self.assertEqual(data[13:16],(-1.,0.,0.))
+        self.assertEqual(data[19],96.)
     def test_region_terrain_texture_fields(self):
         ids=[uuid.uuid4() for _ in range(4)]
         body=b'\0'*6+b'X'+b'\0'*(17+4+4+16+64)+b''.join(i.bytes for i in ids)+struct.pack('<8f',0,1,2,3,10,11,12,13)
@@ -173,8 +187,10 @@ class Tests(unittest.TestCase):
                 deadline=time.monotonic()+3
                 while time.monotonic()<deadline and not server.session.assets.ready: time.sleep(.05)
                 self.assertTrue(server.session.assets.ready)
+                self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':64},token=token)[0],200)
+                self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1000},token=token)[0],400)
                 self.assertEqual(Image.open(io.BytesIO(asset('texture'))).getpixel((0,0)),(220,190,130,255))
-                self.assertEqual(asset('mesh'),b'mesh fixture')
+                self.assertEqual(asset('mesh'),b'mesh fixture');self.assertEqual(server.session.assets.metrics()['downloads'],2)
                 next_assets=Assets(config,caporigin+'/seed',agent);next_assets.negotiate()
                 self.assertEqual(next_assets.get('mesh',asset_id.hex),b'mesh fixture');self.assertEqual(next_assets.disk_hits,1)
                 with self.assertRaises(AssetError): checked_url(config,'http://169.254.169.254/seed')
@@ -203,4 +219,5 @@ class Tests(unittest.TestCase):
                 thread.join(timeout=1);sim.close();login.shutdown();login.server_close();caps.shutdown();caps.server_close()
 
 if __name__=='__main__': unittest.main()
+
 

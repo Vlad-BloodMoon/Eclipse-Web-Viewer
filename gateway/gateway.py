@@ -7,7 +7,7 @@ from assets import Assets,AssetError,AssetBusy,CONCURRENT_ASSETS,origin as cap_o
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-5'
+VERSION='world-alpha-6'
 
 class GatewayError(Exception): pass
 
@@ -77,9 +77,9 @@ class Session:
         self.started=time.monotonic(); self.last_rx=self.started; self.last_update=0.
         self.chat=collections.deque(maxlen=8); self.cache_misses=collections.OrderedDict(); self.last_cache=0.; self.last_chat=0.
         self.controls=0; self.controls_until=0.; self.heading=0.; self.control_serial=-1; self.sent_controls=0; self.followup=False; self.arrived=False
-        self.handshake=False; self.movement=False; self.position=(self.width/2.,self.height/2.,25.)
+        self.view=None; self.handshake=False; self.movement=False; self.position=(self.width/2.,self.height/2.,25.)
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
-        self.sock.connect(self.address); self.sock.settimeout(.2)
+        self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1024*1024); self.sock.connect(self.address); self.sock.settimeout(.1)
 
     def event(self,kind,**data):
         with self.lock:
@@ -90,8 +90,8 @@ class Session:
     def poll(self):
         with self.lock:
             self.last_poll=time.monotonic()
-            events=[self.events.popleft() for _ in range(min(128,len(self.events)))]
-            return {'events':events,'closed':self.closed,'dropped':self.layers_dropped}
+            events=[self.events.popleft() for _ in range(min(512,len(self.events)))]
+            return {'events':events,'closed':self.closed,'dropped':self.layers_dropped,'backlog':len(self.events),'cacheMisses':len(self.cache_misses)}
 
     def send(self,msg,body,reliable=False,zero=False):
         self.seq=(self.seq+1)&0xffffffff
@@ -113,7 +113,7 @@ class Session:
         if not self.movement:
             self.movement=True
             self.send(udp.MOVEMENT,udp.agent_movement(self.code,self.agent,self.session),True)
-            self.send(udp.THROTTLE,udp.agent_throttle(self.code,self.agent,self.session),True,True)
+            self.send(udp.THROTTLE,udp.agent_throttle(self.code,self.agent,self.session,self.assets.config.bandwidth_kbps),True,True)
             self.event('status',message='Circuit established; entering region.')
 
     def ack(self, seq):
@@ -189,13 +189,13 @@ class Session:
                     self.sock.send(resent); self.pending[seq]=(packet,now,retries+1,msg)
                 with self.lock:
                     controls=self.controls if now<self.controls_until else 0
-                    heading=self.heading
+                    heading=self.heading; view=self.view
                 changed=controls!=self.sent_controls
                 if self.handshake and (changed or self.followup or now-self.last_update>=(.15 if controls else 1.)):
-                    self.send(udp.AGENT_UPDATE,udp.agent_update(self.agent,self.session,self.position,controls,heading),zero=True)
+                    self.send(udp.AGENT_UPDATE,udp.agent_update(self.agent,self.session,self.position,controls,heading,view),zero=True)
                     self.last_update=now; self.sent_controls=controls; self.followup=changed
-                if self.handshake and self.cache_misses and now-self.last_cache>=.25 and len(self.pending)<64:
-                    ids=[self.cache_misses.popitem(last=False)[0] for _ in range(min(32,len(self.cache_misses)))]
+                if self.handshake and self.cache_misses and now-self.last_cache>=.15 and len(self.pending)<64:
+                    ids=[self.cache_misses.popitem(last=False)[0] for _ in range(min(96,len(self.cache_misses)))]
                     self.send(udp.REQUEST_OBJECTS,udp.request_objects(self.agent,self.session,ids),True,True)
                     self.last_cache=now
                 with self.lock:
@@ -253,11 +253,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if not self.trusted(): self.reply(403,{'error':'Local gateway only.'}); return
         if self.path=='/api/config':
-            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':CONCURRENT_ASSETS}); return
+            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':CONCURRENT_ASSETS,'bandwidthKbps':self.server.config.bandwidth_kbps}); return
         if self.path=='/api/events':
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
-            data=session.poll(); data["diskCacheHits"]=session.assets.disk_hits; self.reply(200,data); return
+            data=session.poll(); data["diskCacheHits"]=session.assets.disk_hits; data["assetMetrics"]=session.assets.metrics(); self.reply(200,data); return
         if self.path.startswith('/api/asset/'):
             session=self.authorized()
             if not session or session.closed: self.reply(401,{'error':'No session.'}); return
@@ -290,6 +290,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             with session.lock:
                 if serial>session.control_serial:
                     session.control_serial=serial; session.controls=flags; session.heading=heading; session.controls_until=time.monotonic()+.65
+            self.reply(200,{'ok':True}); return
+        if self.path=='/api/view':
+            session=self.authorized()
+            if not session or session.closed or not session.arrived: self.reply(401,{'error':'No arrived session.'}); return
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=1024 or self.headers.get_content_type()!='application/json': raise ValueError()
+                data=json.loads(self.rfile.read(n)); eye=data['eye']; at=data['at']; far=data['far']
+                if not all(isinstance(v,list) and len(v)==3 and all(type(x) in (float,int) and math.isfinite(x) and abs(x)<10000 for x in v) for v in (eye,at)): raise ValueError()
+                if type(far) not in (int,float) or not math.isfinite(far) or not 32<=far<=256: raise ValueError()
+                length=math.hypot(*at)
+                if not .9<=length<=1.1: raise ValueError()
+                at=tuple(x/length for x in at)
+            except (ValueError,TypeError,KeyError,UnicodeError): self.reply(400,{'error':'Invalid camera.'}); return
+            with session.lock: session.view=(tuple(eye),at,float(far))
             self.reply(200,{'ok':True}); return
         if self.path=='/api/chat':
             session=self.authorized()
@@ -328,10 +343,12 @@ def parse_config(argv=None):
     parser.add_argument('--port-range',action='append',default=None,help='Allowed UDP range; default 8000-8100 and 9000-9100')
     parser.add_argument('--allow-http',action='store_true',help='Allow insecure HTTP login only for testing')
     parser.add_argument('--caps-origin',action='append',default=[],help='Additional trusted HTTP(S) capability origin, e.g. https://assets.example.org')
+    parser.add_argument('--bandwidth-kbps',type=int,default=1500,help='Requested LLUDP budget, 256–3000 kbit/s; server limits still apply')
     parser.add_argument('--no-asset-cache',action='store_true',help='Disable persistent local asset cache')
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--web-dir',type=pathlib.Path,default=None)
     config=parser.parse_args(argv)
+    if not 256<=config.bandwidth_kbps<=3000: parser.error("Bandwidth must be 256–3000 kbit/s.")
     config.asset_cache=None if config.no_asset_cache else pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home()/".cache")/"EclipseWebViewer"/"assets-v1"
     try:
         uri=urllib.parse.urlsplit(config.login_uri)
@@ -367,4 +384,5 @@ def main():
         server.server_close()
 
 if __name__=='__main__': main()
+
 
