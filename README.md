@@ -18,6 +18,10 @@ python3 -m http.server 8080 --directory dist
 
 Open http://localhost:8080. Drag to orbit, scroll to zoom, and use arrow keys to pan; use Reset camera to restore the initial view. WebGPU requires a secure context (HTTPS or localhost). The GitHub Actions workflow compiles and checks the WASM exports and publishes a downloadable static-site artifact.
 
+## Browser-hosted demo
+
+After selecting **GitHub Actions** in Settings → Pages, run **Publish Web Prototype** manually from the Actions tab. This publishes only the offline static demo; no OpenSimulator server is contacted.
+
 ## Architecture and maintenance
 
 See [architecture and roadmap](docs/ARCHITECTURE.md). The project will track developments in Firestorm, Aurora Viewer, OpenSimulator and WebGPU. Reference changes must be reviewed and adapted, not automatically merged. Code reused in the future must retain its copyright notices and compatible license.

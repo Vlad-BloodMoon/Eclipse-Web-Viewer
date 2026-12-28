@@ -21,6 +21,6 @@
 
 Track Firestorm (OpenSim compatibility and features), Aurora Viewer (Rust algorithms and rendering), Second Life Viewer (relevant protocol behavior), OpenSimulator (server compatibility), and wgpu/WebGPU (browser capabilities).
 
-For each upstream release, record the source/version, relevant changes, applicability to OpenSim/web, tests and license/attribution. Prioritize security, OpenSim compatibility and performance. Maintain a feature/parity backlog; never automatically merge unrelated upstream code. A release-watch workflow can be added after the initial prototype has a working CI baseline.
+For each upstream release, record the source/version, relevant changes, applicability to OpenSim/web, tests and license/attribution. Prioritize security, OpenSim compatibility and performance. Maintain a feature/parity backlog; never automatically merge unrelated upstream code. The `Upstream Review Watch` workflow runs every Monday and on demand. Its job summary lists the latest releases, tags and current heads. Compare summaries and record relevant changes in the backlog before adapting code; no automatic merges or issue spam.
 
 The desktop renderer currently depends on native-only GPU features; do not assume that compiling it for WASM will produce a working WebGPU client. Evaluate portable shaders and use browser-compatible texture binding, instancing and caching.
