@@ -1,6 +1,6 @@
 # TODO — Eclipse Web Viewer
 
-**Dernière mise à jour : 28 décembre 2026 — World Alpha 11 (préparation).**  
+**Dernière mise à jour : 28 décembre 2026 — World Alpha 11.**  
 **Ce fichier est la source de vérité pour reprendre le développement dans chaque nouveau chat.**
 
 ## 1. Objectif et ordre des phases
@@ -27,11 +27,11 @@ Firestorm est la référence fonctionnelle et ergonomique. Exploiter les sources
 | Élément | Information |
 |---|---|
 | Dépôt | [Vlad-BloodMoon/Eclipse-Web-Viewer](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer), branche `main` |
-| Dernière version exécutable précédemment validée | World Alpha 10, commit [1d0690c](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/1d0690cdc0391b370cacf1e8b5d2ecdab3b206a0) |
-| Windows | [Build #52300295920](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52300295920#artifacts), compilation réussie, artifact Eclipse-Gateway-Windows-x64 |
-| Tests CI | [Run #52300295914](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52300295914), succès |
-| Publication Pages | [Run #52300295968](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52300295968), succès ; démo hors ligne |
-| Test utilisateur | Alpha 10 validée partiellement en live : amélioration nette à proximité, chargement presque instantané avec cache chaud, sculpties déformées et lointain incomplet, mer/ciel insuffisants. Alpha 11 à compiler puis à tester à froid. |
+| Dernière version exécutable | World Alpha 11, commit [a474040](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/a4740407bd54ccb96c5b7dfb03f5c44f7113d151) |
+| Windows | [Build #52303624064](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52303624064#artifacts), compilation réussie, artifact Eclipse-Gateway-Windows-x64 |
+| Tests CI | [Run #52303624134](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52303624134), succès |
+| Publication Pages | [Run #52303624026](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52303624026), succès ; démo hors ligne |
+| Test utilisateur | Alpha 10 validée partiellement en live : amélioration nette à proximité, chargement presque instantané avec cache chaud, sculpties déformées et lointain incomplet, mer/ciel insuffisants. Alpha 11 compilée, test à froid en attente. |
 | Scène de référence | Sandbox_BM (256 × 256 m), comparaison même avatar, position et caméra dans Firestorm et Eclipse |
 | Dernière référence observée | Firestorm 7.2.2.79439 sur la capture du mainteneur ; ce n'est pas nécessairement la version amont la plus récente |
 
@@ -149,7 +149,7 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 
 ## 5. Prochaine action concrète
 
-1. Compiler **Alpha 11**, puis tester à cache froid avec `--no-asset-cache` (0 disk cache hits, sans supprimer le cache). Capturer la scène et World information ; tester draw distance 64 puis 256 m et qualité géométrie Balanced/High si le PC le permet.
+1. Télécharger **Alpha 11** (build Windows réussi), puis tester à cache froid avec `--no-asset-cache` (0 disk cache hits, sans supprimer le cache). Capturer la scène et World information ; tester draw distance 64 puis 256 m et qualité géométrie Balanced/High si le PC le permet.
 2. Comparer à Alpha 10 (et Alpha 9) : meshes dessinés / instances chargées, LODs réduits, géométrie différée, prims/sculpties, triangles, erreurs/indisponibles, rebuild worker et stabilité caméra.
 3. Si les objets sont invisibles à cause de la nouvelle option, basculer `Preferences > Graphics > Show bounds for unsupported shapes` pour identifier les volumes diagnostiques. Ne pas assimiler leur disparition à un décodage réussi.
 4. Priorité GEO-04 : évaluer le port/réemploi de PrimMesher et MeshFoundry (voir UP-06), comparer leurs sorties aux prims réels et à Firestorm, puis remplacer les approximations plutôt que prolonger une réimplémentation partielle. Examiner les erreurs de transfert/capacité/validation désormais classées (NET-04).
@@ -188,6 +188,6 @@ Format d'entrée : date | upstream/version/commit | changement | pertinence Open
 | 28/12/2026 Alpha 6–7 | Throttle, draw distance, worker, batches, annulation | Chargement lent et erreurs Windows ; correction de déconnexions locales | Sculpties, délais |
 | 28/12/2026 Alpha 8–9 | Sculpties, prims linéaires, backpressure/cache, transparence pondérée | Meilleur chargement ; toujours beaucoup de bounds, avatar non rendu, erreurs résiduelles | Géométrie réelle |
 | 28/12/2026 Alpha 10 | LODs, budget géométrie, creux/coupes, optimisation, diagnostic bounds — commit 1d0690c | CI, Windows, Pages OK ; live partiel confirmé, voir compteurs ci-dessus | Sculpties, lointain, mer/EEP, test froid |
-| 28/12/2026 Alpha 11 | Horizon marin, snapshot environnement, qualité/LOD/sculpt, diagnostic erreurs, veille LibreMetaverse | 13 tests Python + Node et syntaxe OK ; compilation et rendu live à vérifier | Test froid, GEO-04 via LibreMetaverse et Firestorm |
+| 28/12/2026 Alpha 11 | Horizon marin, snapshot environnement, qualité/LOD/sculpt, diagnostic erreurs, veille LibreMetaverse | 13 tests Python + Node et syntaxe OK ; CI, Windows et Pages réussis ; rendu WebGPU live à vérifier | Test froid, GEO-04 via LibreMetaverse et Firestorm |
 
 **Règle de fin de session :** mettre à jour ce journal et la checklist dans le même dépôt. Les prochains chats ne doivent pas dépendre de la mémoire de conversation.
