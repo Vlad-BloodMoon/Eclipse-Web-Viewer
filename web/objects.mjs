@@ -14,22 +14,35 @@ class Reader {
 }
 function quat(v){return normalize([...v,Math.sqrt(Math.max(0,1-v.reduce((s,n)=>s+n*n,0)))]);}
 function normalize(q){const l=Math.hypot(...q);return l>0&&Number.isFinite(l)?q.map(n=>n/l):[0,0,0,1];}
+export function textureFaces(data){
+ const defaults=()=>({id:'',color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0,fullbright:false});
+ const faces=Array.from({length:45},defaults),r=new Reader(data);
+ const field=(n,apply)=>{const def=r.take(n);faces.forEach(f=>apply(f,def));for(;;){let mask=0n,k=0,b;do{b=r.u8();mask=(mask<<7n)|BigInt(b&127);if(++k>7)throw Error('TE mask');}while(b&128);if(!mask)break;const v=r.take(n);for(let i=0;i<faces.length;i++)if(mask&(1n<<BigInt(i)))apply(faces[i],v);}};
+ const float=b=>{const x=new DataView(b.buffer,b.byteOffset,b.byteLength).getFloat32(0,true);return Number.isFinite(x)?Math.max(-100,Math.min(100,x)):1;};
+ const short=b=>new DataView(b.buffer,b.byteOffset,b.byteLength).getInt16(0,true);
+ try{
+ field(16,(f,b)=>f.id=hex(b));field(4,(f,b)=>f.color=Array.from(b,v=>(255-v)/255));
+ field(4,(f,b)=>f.su=float(b));field(4,(f,b)=>f.sv=float(b));
+ field(2,(f,b)=>f.ou=short(b)/32767);field(2,(f,b)=>f.ov=short(b)/32767);field(2,(f,b)=>f.rotation=short(b)/32768*Math.PI*2);field(1,(f,b)=>f.fullbright=!!(b[0]&32));
+ }catch{/* preserve fields present in shorter legacy entries */}
+ return faces;
+}
 function color(data){try{const r=new Reader(data);r.take(16);let b;while((b=r.u8())!==0){while(b&128)b=r.u8();r.take(16);}return Array.from(r.take(4),v=>(255-v)/255);}catch{return [.8,.8,.8,1];}}
-function extra(data){try{const r=new Reader(data);let sculpt=false;for(let n=r.u8();n;n--){const k=r.u16();r.bin(4);if(k===0x30||k===0x60)sculpt=true;}return sculpt;}catch{return true;}}
+function extra(data){try{const r=new Reader(data);let sculpt=false,meshId=null;for(let n=r.u8();n;n--){const k=r.u16(),b=r.bin(4);if(k===0x30||k===0x60){sculpt=true;if(b.length>=17&&(b[16]&7)===5)meshId=hex(b.subarray(0,16));}}return {sculpt,meshId};}catch{return {sculpt:true,meshId:null};}}
 function shape(r,compressed){const path=r.u8(),profile=compressed?null:r.u8(),begin=r.u16(),end=r.u16(),args=Array.from(r.take(11)),p=compressed?r.u8():profile;return {path,profile:p,begin,end,args,profileBegin:r.u16(),profileEnd:r.u16(),hollow:r.u16()};}
 const hex=bytes=>Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
 function full(r){const id=r.u32(),state=r.u8(),uuid=hex(r.take(16));r.take(4);const pcode=r.u8();r.take(2);const scale=r.vec(),motion=new Reader(r.bin(1));let pos,rot;const size=motion.b.length;
   if([60,76,124,140].includes(size)){if(size===76||size===140)motion.take(16);pos=motion.vec();motion.take(24);rot=quat(motion.vec());}
-  const parent=r.u32();r.u32();const form=shape(r,false),te=r.bin(2);r.bin(1);r.bin(2);r.bin(2);r.bin(1);r.take(4);r.bin(1);r.bin(1);const sculpt=extra(r.bin(1));r.take(32+4+1+4+1+12+12);
-  return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),sculpt};
+  const parent=r.u32();r.u32();const form=shape(r,false),te=r.bin(2);r.bin(1);r.bin(2);r.bin(2);r.bin(1);r.take(4);r.bin(1);r.bin(1);const params=extra(r.bin(1));r.take(32+4+1+4+1+12+12);
+  return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),...params};
 }
 function compressed(data){const r=new Reader(data),uuid=hex(r.take(16));const id=r.u32(),pcode=r.u8(),state=r.u8();r.take(6);const scale=r.vec(),pos=r.vec(),rot=quat(r.vec()),flags=r.u32();r.take(16);
   if(flags&128)r.take(12);const parent=flags&32?r.u32():0;
   if(flags&2)r.take(1);else if(flags&1){r.u32();r.bin(4);}
   if(flags&4){r.str();r.take(4);}if(flags&512)r.str();if(flags&8)r.take(86);
-  const start=r.i;for(let n=r.u8();n;n--){r.u16();r.bin(4);}const sculpt=extra(data.subarray(start,r.i));
+  const start=r.i;for(let n=r.u8();n;n--){r.u16();r.bin(4);}const params=extra(data.subarray(start,r.i));
   if(flags&16)r.take(25);if(flags&256)r.str();const form=shape(r,true),te=r.bin(4);
-  return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),sculpt};
+  return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),...params};
 }
 function terse(data){const r=new Reader(data),id=r.u32();r.u8();if(r.u8())r.take(16);const pos=r.vec();r.take(12);const rot=normalize(Array.from({length:4},()=>r.u16()/65535*2-1));return {id,pos,rot};}
 const valid=v=>v?.every(n=>Number.isFinite(n)&&Math.abs(n)<100000);
@@ -40,7 +53,7 @@ export class ObjectStore {
     r.take(10);for(let n=r.u8();n;n--){let o;
       if(msg===12)o=full(r);
       else if(msg===13){r.u32();const blob=r.bin(2);try{o=compressed(blob);}catch{this.errors++;continue;}}
-      else if(msg===15){const blob=r.bin(1),te=r.bin(2);try{o=terse(blob);}catch{this.errors++;continue;}const old=this.items.get(o.id);if(old&&valid(o.pos)){Object.assign(old,o);if(te.length>4)old.rgba=color(te.subarray(4));changed=true;}continue;}
+      else if(msg===15){const blob=r.bin(1),te=r.bin(2);try{o=terse(blob);}catch{this.errors++;continue;}const old=this.items.get(o.id);if(old&&valid(o.pos)){Object.assign(old,o);if(te.length>4){old.rgba=color(te.subarray(4));old.faces=textureFaces(te.subarray(4));}changed=true;}continue;}
       else break;
       if(o&&valid(o.pos)&&valid(o.scale)&&o.scale.every(v=>v>0)&&o.id&&(this.items.has(o.id)||this.items.size<this.limit)){this.items.set(o.id,o);changed=true;}
     }
@@ -69,4 +82,58 @@ export function buildObjects(store,width,height,{bounds=true,markers=true,agent=
    rendered++;
  }
  return {vertices:new Float32Array(out),rendered,proxies,avatars,skipped,errors:store.errors};
+}
+
+// Render batches grouped by actual face texture; mesh LODs are decoded by
+// assets.mjs. Unsupported parametric shapes keep the explicit bounds option.
+export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,limit=240000}={}){
+ const groups=new Map();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0;
+ const order=[...store.items.values()].map(o=>({o,t:world(o,store.items)})).filter(e=>e.t);
+ if(position)order.sort((a,b)=>Math.hypot(...a.t.pos.map((v,i)=>v-position[i]))-Math.hypot(...b.t.pos.map((v,i)=>v-position[i])));
+ const white={id:'',color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0,fullbright:false};
+ for(const {o,t} of order){
+  const av=o.pcode===47;if(av){avatars++;if(!markers)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
+  let loaded=o.meshId?meshes.get(o.meshId):null;
+  if(o.meshId&&!meshes.has(o.meshId))request('mesh',o.meshId);
+  let geom=av?ball:geometry(o),proxy=false;
+  if(!loaded&&!geom){if(!bounds){skipped++;continue;}geom=box;proxy=true;}
+  const pieces=[];
+  if(loaded){for(let i=0;i<loaded.faces.length;i++){const face=loaded.faces[i];if(face)pieces.push({face:i,mesh:face});}}
+  else if(geom){
+   // Default box/cylinder cap-and-side numbering, approximated projected UVs.
+   const n=geom===box?4:geom===cyl?16:geom===tri?3:0;
+   for(let i=0;i<geom.length;i+=3){let face=0;
+     if(n){const k=Math.floor(i/12),part=i%12;face=part===6?(geom===cyl?2:n+1):part===9?0:geom===cyl?1:k+1;}
+     pieces.push({face,verts:geom.slice(i,i+3)});
+   }
+  }
+  const getWorld=v=>{const p=add(t.pos,rotate(t.rot,v.map((n,i)=>n*(av?[.55,.55,1.75][i]:o.scale[i]))));return [p[0]-(width-1)/2,p[2],(height-1)/2-p[1]];};
+  let drawn=false;
+  for(const piece of pieces){
+   const f=av||proxy?{...white,color:av?(o.uuid===agent?[.91,.73,.38,1]:[.27,.8,.69,1]):[.47,.53,.6,1]}:(o.faces?.[piece.face]??{...white,color:o.rgba??white.color});
+   if(f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')continue;
+   const texture=f.id==='5748deccf629461c9a36a35a221fe21f'||/^0+$/.test(f.id)?'':f.id;
+   if(texture)request('texture',texture);
+   const id=texture||'',indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
+   const n=indices?.length??3;
+   if(triangles+n/3>limit){skipped++;break;}
+   let arr=groups.get(id);if(!arr){if(groups.size>=768){skipped++;continue;}arr=[];groups.set(id,arr);}
+   for(let j=0;j<n;j+=3){
+    const ids=indices?Array.from(indices.subarray(j,j+3)):[0,1,2],local=positions?ids.map(k=>Array.from(positions.subarray(k*3,k*3+3))):verts;
+    const points=local.map(getWorld);
+    const [a,b,c]=points,u=b.map((x,k)=>x-a[k]),v=c.map((x,k)=>x-a[k]),normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]],l=Math.hypot(...normal)||1;
+    const shade=f.fullbright?1:.64+.36*Math.abs((normal[0]*.37+normal[1]*.83+normal[2]*.41)/l);
+    const lu=local[1].map((x,k)=>x-local[0][k]),lv=local[2].map((x,k)=>x-local[0][k]),ln=[lu[1]*lv[2]-lu[2]*lv[1],lu[2]*lv[0]-lu[0]*lv[2],lu[0]*lv[1]-lu[1]*lv[0]];
+    const axis=ln.map(Math.abs).indexOf(Math.max(...ln.map(Math.abs)));
+    for(let k=0;k<3;k++){
+      const p=local[k];const tex=uv?[uv[ids[k]*2],uv[ids[k]*2+1]]:axis===2?[p[0]+.5,p[1]+.5]:axis===0?[p[1]+.5,p[2]+.5]:[p[0]+.5,p[2]+.5];
+      const x=tex[0]-.5,y=tex[1]-.5,co=Math.cos(f.rotation),si=Math.sin(f.rotation);
+      arr.push(...points[k],...f.color.slice(0,3).map(x=>x*shade),f.color[3],(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov));
+    }
+    triangles++;drawn=true;
+   }
+  }
+  if(drawn){rendered++;if(proxy)proxies++;else if(loaded)meshCount++;else if(!av)primCount++;}
+ }
+ return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,errors:store.errors};
 }

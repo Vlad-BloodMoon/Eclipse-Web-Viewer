@@ -26,3 +26,5 @@ The R32 reader is an original implementation of the format documented by
 row-major little-endian 32-bit floating-point heights, no dimension header.
 
 The local gateway LLUDP framing and message layout are independent Python implementations following the publicly available Firestorm/Second Life message templates and Aurora's packet framing reference. Original upstream copyright remains with its respective authors; no proprietary assets were copied.
+
+World Alpha 4: independent CAPS and binary LLSD/mesh/TextureEntry readers follow protocol layouts documented in the public OpenSimulator `ScenePresence.cs` / `GetAssetsModule.cs`, Aurora `crates/aurora-assets/src/mesh.rs` and `crates/aurora-prim/src/te.rs`, and Firestorm message templates. The local Python JPEG2000 decoder uses Pillow (HPND) and its OpenJPEG dependency (BSD-2-Clause); their bundled distribution notices are retained by the Windows packaging. No grid asset is bundled or committed to the repository.

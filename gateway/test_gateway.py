@@ -1,7 +1,9 @@
-import base64, hashlib, http.client, json, pathlib, socket, struct, tempfile, threading, time, unittest, uuid
+import base64, hashlib, http.server, io, urllib.parse, http.client, json, pathlib, socket, struct, tempfile, threading, time, unittest, uuid
 from xmlrpc.server import SimpleXMLRPCServer
 import lludp as udp
 import gateway
+from PIL import Image
+from assets import parse_caps, checked_url, AssetError
 
 def patch_fixture():
     bits=[]
@@ -34,6 +36,12 @@ class Tests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<I',body,len(body)-5)[0],5)
         self.assertAlmostEqual(struct.unpack_from('<f',body,40)[0],__import__('math').sin(.5),places=6)
 
+    def test_region_terrain_texture_fields(self):
+        ids=[uuid.uuid4() for _ in range(4)]
+        body=b'\0'*6+b'X'+b'\0'*(17+4+4+16+64)+b''.join(i.bytes for i in ids)+struct.pack('<8f',0,1,2,3,10,11,12,13)
+        t=udp.region_terrain(body,7)
+        self.assertEqual(t['textures'],[i.hex for i in ids]);self.assertEqual(t['start'],[0.,1.,2.,3.]);self.assertEqual(t['range'],[10.,11.,12.,13.])
+
     def test_world_messages(self):
         agent,session=uuid.uuid4(),uuid.uuid4()
         self.assertEqual(udp.cached_ids(b'\0'*10+b'\x01'+struct.pack('<III',7,2,0)),[7])
@@ -47,7 +55,31 @@ class Tests(unittest.TestCase):
     def test_real_http_xmlrpc_udp_and_logout(self):
         agent,session=uuid.uuid4(),uuid.uuid4()
         sim=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);sim.bind(('127.0.0.1',0));sim.settimeout(.2)
-        simport=sim.getsockname()[1];seen=set();control_updates=[];stop=threading.Event();errors=[]
+        simport=sim.getsockname()[1];seeded=threading.Event(); asset_id=uuid.uuid4(); seen=set();control_updates=[];stop=threading.Event();errors=[]
+        # Separate HTTP server models OpenSimulator CAPS; scene updates
+        # are withheld until the seed request arrives, as in recent OpenSim.
+        image=io.BytesIO(); Image.new('RGB',(16,16),(220,190,130)).save(image,format='JPEG2000')
+        texture=image.getvalue()
+        class CapsHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*a): pass
+            def output(self,data,content='application/octet-stream'):
+                self.send_response(200);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+            def do_POST(self):
+                raw=self.rfile.read(int(self.headers['Content-Length']))
+                if self.path!='/seed' or b'GetTexture' not in raw or b'GetMesh2' not in raw:
+                    self.send_error(400);return
+                base='http://127.0.0.1:'+str(self.server.server_port)
+                self.output(('<llsd><map><key>GetTexture</key><uri>'+base+'/texture</uri><key>GetMesh2</key><uri>'+base+'/mesh</uri></map></llsd>').encode(),'application/llsd+xml')
+                seeded.set()
+            def do_GET(self):
+                u=urllib.parse.urlsplit(self.path)
+                q=urllib.parse.parse_qs(u.query)
+                if u.path=='/texture' and q.get('texture_id')==[str(asset_id)]: self.output(texture)
+                elif u.path=='/mesh' and q.get('mesh_id')==[str(asset_id)]: self.output(b'mesh fixture')
+                else:self.send_error(404)
+        caps=http.server.ThreadingHTTPServer(('127.0.0.1',0),CapsHandler)
+        ct=threading.Thread(target=caps.serve_forever,daemon=True);ct.start()
+        caporigin='http://127.0.0.1:'+str(caps.server_port)
         def mock_sim():
             seq=100
             def send(addr,msg,body,reliable=False,zero=False):
@@ -69,6 +101,8 @@ class Tests(unittest.TestCase):
                         assert body==agent.bytes+session.bytes+struct.pack('<I',123)
                         send(addr,udp.MOVEMENT_COMPLETE,agent.bytes+session.bytes+struct.pack('<3f',128.,128.,25.),True)
                     elif msg==udp.HANDSHAKE_REPLY:
+                        assert struct.unpack_from('<I',body,32)[0]==2
+                        assert seeded.wait(3),'No seed negotiation; no initial scene'
                         fixture=patch_fixture()
                         send(addr,udp.LAYER_DATA,bytes([76])+struct.pack('<H',len(fixture))+fixture,True)
                         send(addr,('high',12),b'world fixture',True)
@@ -89,10 +123,10 @@ class Tests(unittest.TestCase):
             assert params['first']=='Test' and params['last']=='Resident'
             assert params['start']=='uri:Mock Region&128&128&25'
             assert params['passwd']=='$1$'+hashlib.md5(b'synthetic-password').hexdigest()
-            return dict(login='true',sim_ip='127.0.0.1',sim_port=simport,agent_id=str(agent),session_id=str(session),circuit_code=123,region_size_x=512,region_size_y=256)
+            return dict(login='true',sim_ip='127.0.0.1',sim_port=simport,agent_id=str(agent),session_id=str(session),circuit_code=123,region_size_x=512,region_size_y=256,seed_capability=caporigin+'/seed')
         login.register_function(handle,'login_to_simulator')
         lt=threading.Thread(target=login.serve_forever,daemon=True);lt.start()
-        config=gateway.parse_config(['--login-uri','http://127.0.0.1:'+str(login.server_address[1])+'/', '--sim-ip','127.0.0.1','--port-range',f'{simport}-{simport}','--port','0'])
+        config=gateway.parse_config(['--login-uri','http://127.0.0.1:'+str(login.server_address[1])+'/', '--sim-ip','127.0.0.1','--port-range',f'{simport}-{simport}','--caps-origin',caporigin,'--port','0'])
         with tempfile.TemporaryDirectory() as temp:
             path=pathlib.Path(temp);(path/'index.html').write_text('test')
             server=gateway.Gateway(config,path)
@@ -115,9 +149,21 @@ class Tests(unittest.TestCase):
                     _,response=call('GET','/api/events',token=token);events+=response['events']
                     if any(e['type']=='terrain' for e in events) and any(e['type']=='status' and 'movement confirmed' in e['message'] for e in events): break
                     time.sleep(.05)
+                self.assertTrue(seeded.is_set())
                 self.assertTrue(any(e['type']=='region' and e['name']=='Mock Region' and e['water']==20. for e in events),events)
                 terrain=next(e for e in events if e['type']=='terrain')
                 self.assertEqual((terrain['layer'],base64.b64decode(terrain['data'])),(76,patch_fixture()))
+                def asset(kind):
+                    c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
+                    c.request('GET','/api/asset/'+kind+'/'+asset_id.hex,headers={'Authorization':'Bearer '+token})
+                    r=c.getresponse();data=r.read();c.close();self.assertEqual(r.status,200);return data
+                deadline=time.monotonic()+3
+                while time.monotonic()<deadline and not server.session.assets.ready: time.sleep(.05)
+                self.assertTrue(server.session.assets.ready)
+                self.assertEqual(Image.open(io.BytesIO(asset('texture'))).getpixel((0,0)),(220,190,130,255))
+                self.assertEqual(asset('mesh'),b'mesh fixture')
+                with self.assertRaises(AssetError): checked_url(config,'http://169.254.169.254/seed')
+                with self.assertRaises(AssetError): parse_caps(b'<!DOCTYPE llsd><llsd/>')
                 self.assertEqual(call('POST','/api/controls',{'flags':64,'serial':0,'heading':0},token=token)[0],400)
                 self.assertEqual(call('POST','/api/controls',{'flags':5,'serial':1,'heading':0},token=token)[0],200)
                 deadline=time.monotonic()+2
@@ -139,6 +185,6 @@ class Tests(unittest.TestCase):
             finally:
                 if server.session:server.session.stop.set();server.session.thread.join(timeout=3)
                 server.shutdown();server.server_close();stop.set()
-                thread.join(timeout=1);sim.close();login.shutdown();login.server_close()
+                thread.join(timeout=1);sim.close();login.shutdown();login.server_close();caps.shutdown();caps.server_close()
 
 if __name__=='__main__': unittest.main()

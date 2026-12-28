@@ -2,11 +2,12 @@
 import argparse, base64, collections, hashlib, http.server, ipaddress, json, math
 import pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client
 import lludp as udp
+from assets import Assets,AssetError,origin as cap_origin
 
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-3'
+VERSION='world-alpha-4'
 
 class GatewayError(Exception): pass
 
@@ -63,11 +64,11 @@ def authenticate(config, data):
     except Exception: raise GatewayError('Grid returned missing or invalid circuit information.') from None
     if ip not in config.sim_ips or not any(lo<=port<=hi for lo,hi in config.port_ranges):
         raise GatewayError('Grid returned a simulator outside the configured IP/port allowlist. No UDP connection was made.')
-    return (ip,port), agent,session,code,width,height
+    return (ip,port), agent,session,code,width,height,Assets(config,result.get('seed_capability',''))
 
 class Session:
     def __init__(self, info):
-        self.address,self.agent,self.session,self.code,self.width,self.height=info
+        self.address,self.agent,self.session,self.code,self.width,self.height,self.assets=info
         self.key=secrets.token_urlsafe(32)
         self.lock=threading.Lock(); self.events=collections.deque(); self.layers_dropped=0
         self.last_poll=time.monotonic(); self.stop=threading.Event()
@@ -98,6 +99,15 @@ class Session:
         self.sock.send(packet)
         if reliable: self.pending[self.seq]=(packet,time.monotonic(),0,msg)
         return self.seq
+
+    def negotiate_caps(self):
+        try:
+            names=self.assets.negotiate()
+            self.event('caps',ready=True,names=names)
+        except AssetError as exc:
+            self.event('caps',ready=False,message=str(exc))
+        except Exception:
+            self.event('caps',ready=False,message='Seed capability negotiation failed; check the grid CAPS configuration.')
 
     def start_movement(self):
         if not self.movement:
@@ -132,14 +142,19 @@ class Session:
             self.start_movement()
             if not self.handshake:
                 self.handshake=True
-                self.send(udp.HANDSHAKE_REPLY,self.agent.bytes+self.session.bytes+struct.pack('<I',0),True,True)
-                self.event('region',name=name,water=water if math.isfinite(water) else None)
+                self.send(udp.HANDSHAKE_REPLY,self.agent.bytes+self.session.bytes+struct.pack('<I',2),True,True)
+                terrain=udp.region_terrain(body,name_end)
+                self.event('region',name=name,water=water if math.isfinite(water) else None,terrain=terrain)
+                threading.Thread(target=self.negotiate_caps,daemon=True).start()
         elif msg==udp.MOVEMENT_COMPLETE and len(body)>=44 and body[:32]==self.agent.bytes+self.session.bytes:
             pos=struct.unpack_from('<3f',body,32)
             if all(math.isfinite(v) for v in pos): self.position=pos
+            if len(body)>=56:
+                x,y,z=struct.unpack_from('<3f',body,44)
+                if math.isfinite(x) and math.isfinite(y) and math.hypot(x,y)>.01: self.heading=math.atan2(y,x)
             self.arrived=True
             self.event('status',message='Agent movement confirmed by simulator.')
-            self.event('position',position=list(self.position))
+            self.event('position',position=list(self.position),heading=self.heading)
         elif msg==udp.LAYER_DATA:
             layer=udp.terrain_body(body)
             if layer:
@@ -243,6 +258,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
             self.reply(200,session.poll()); return
+        if self.path.startswith('/api/asset/'):
+            session=self.authorized()
+            if not session or session.closed: self.reply(401,{'error':'No session.'}); return
+            try:
+                _,_,_,kind,ident=self.path.split('/')
+                data=session.assets.get(kind,ident)
+                self.send_response(200); self.send_header('Content-Type','image/png' if kind=='texture' else 'application/octet-stream'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+            except (ValueError,AssetError): self.reply(422,{'error':'Asset unavailable or rejected.'})
+            except Exception: self.reply(502,{'error':'Asset fetch failed.'})
+            return
         if self.path.startswith('/api/'): self.reply(404,{'error':'Unknown endpoint.'}); return
         super().do_GET()
     def do_POST(self):
@@ -300,6 +325,7 @@ def parse_config(argv=None):
     parser.add_argument('--sim-ip',action='append',required=True)
     parser.add_argument('--port-range',action='append',default=None,help='Allowed UDP range; default 8000-8100 and 9000-9100')
     parser.add_argument('--allow-http',action='store_true',help='Allow insecure HTTP login only for testing')
+    parser.add_argument('--caps-origin',action='append',default=[],help='Additional trusted HTTP(S) capability origin, e.g. https://assets.example.org')
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--web-dir',type=pathlib.Path,default=None)
     config=parser.parse_args(argv)
@@ -310,6 +336,7 @@ def parse_config(argv=None):
         config.insecure=uri.scheme=='http' and uri.hostname not in ('127.0.0.1','localhost')
         if config.insecure and not config.allow_http: parser.error('HTTP grid login is insecure; HTTPS is preferred. Use --allow-http only if you accept the risk.')
         config.sim_ips={str(ipaddress.IPv4Address(ip)) for ip in config.sim_ip}
+        config.caps_origins={cap_origin(value) for value in config.caps_origin}
         config.port_ranges=[]
         for value in (config.port_range or ['8000-8100','9000-9100']):
             lo,hi=map(int,value.split('-'))

@@ -1,0 +1,122 @@
+"""Session-scoped CAPS transport and local JPEG2000 conversion.
+
+OpenSimulator's seed capability is required before recent simulators send
+initial scene data. Only the login-returned seed and the named asset
+capabilities it returns may be contacted. No arbitrary URL proxy.
+"""
+import collections, io, ipaddress, threading, time, urllib.parse, urllib.request, uuid, xml.etree.ElementTree as ET
+
+MAX_ASSET=16*1024*1024
+MAX_CAPS=256*1024
+CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset')
+class AssetError(Exception): pass
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+def origin(url):
+    u=urllib.parse.urlsplit(url)
+    if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.fragment:
+        raise ValueError('Invalid capability URI')
+    return (u.scheme,u.hostname.lower(),u.port or (443 if u.scheme=='https' else 80))
+
+def checked_url(config,url):
+    if not isinstance(url,str) or len(url)>4096: raise AssetError('Invalid capability URI.')
+    try:
+        proto,host,port=origin(url)
+        if proto=='http' and not config.allow_http and host not in ('127.0.0.1','localhost'): raise ValueError()
+        if (proto,host,port) not in config.caps_origins:
+            # Only configured simulator IPs or the explicitly chosen login
+            # hostname, on configured simulator ports. No arbitrary DNS host.
+            if host not in config.sim_ips and host!=urllib.parse.urlsplit(config.login_uri).hostname.lower(): raise ValueError()
+            if not any(lo<=port<=hi for lo,hi in config.port_ranges): raise ValueError()
+        return url
+    except (ValueError,TypeError):
+        try: proto,host,port=origin(url); label=f'{proto}://{host}:{port}'
+        except (ValueError,TypeError): label='invalid origin'
+        raise AssetError('Capability origin rejected: '+label+'. Configure --caps-origin only if trusted.') from None
+
+def read_limited(response,limit):
+    if response.headers.get('Content-Encoding','identity').lower()!='identity':
+        raise AssetError('Unexpected compressed HTTP transport.')
+    length=response.headers.get('Content-Length')
+    if length is not None and int(length)>limit: raise AssetError('Asset exceeds size limit.')
+    out=bytearray(); end=time.monotonic()+15
+    while True:
+        if time.monotonic()>end: raise AssetError('Asset transfer timed out.')
+        chunk=response.read(min(65536,limit+1-len(out)))
+        if not chunk: return bytes(out)
+        out.extend(chunk)
+        if len(out)>limit: raise AssetError('Asset exceeds size limit.')
+
+def parse_caps(data):
+    if len(data)>MAX_CAPS or b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
+        raise AssetError('Invalid CAPS response.')
+    root=ET.fromstring(data)
+    if root.tag!='llsd' or len(root)!=1 or root[0].tag!='map': raise AssetError('Invalid CAPS response.')
+    fields=list(root[0]); result={}
+    if len(fields)%2: raise AssetError('Invalid CAPS map.')
+    for key,value in zip(fields[::2],fields[1::2]):
+        if key.tag=='key' and key.text in CAP_NAMES and value.tag in ('string','uri') and value.text:
+            result[key.text]=value.text
+    return result
+
+def texture_png(data):
+    from PIL import Image,features
+    if not features.check('jpg_2000'): raise AssetError('JPEG2000 decoder missing.')
+    with Image.open(io.BytesIO(data),formats=['JPEG2000','PNG','JPEG']) as image:
+        if image.width<1 or image.height<1 or image.width*image.height>16*1024*1024:
+            raise AssetError('Texture exceeds pixel limit.')
+        image.thumbnail((1024,1024),Image.Resampling.LANCZOS)
+        rgba=image.convert('RGBA')
+        out=io.BytesIO(); rgba.save(out,format='PNG',compress_level=3)
+        return out.getvalue()
+
+class Assets:
+    def __init__(self,config,seed):
+        self.config=config; self.seed=seed; self.caps={}; self.ready=False; self.lock=threading.Lock()
+        self.slots=threading.BoundedSemaphore(3); self.cache=collections.OrderedDict(); self.bytes=0
+        self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
+    def negotiate(self):
+        if not self.seed: raise AssetError('Grid returned no seed capability.')
+        url=checked_url(self.config,self.seed)
+        body=('<llsd><array>'+''.join('<string>'+n+'</string>' for n in CAP_NAMES)+'</array></llsd>').encode()
+        req=urllib.request.Request(url,body,{'Content-Type':'application/llsd+xml','Accept':'application/llsd+xml','Accept-Encoding':'identity'})
+        with self.opener.open(req,timeout=10) as response:
+            result=parse_caps(read_limited(response,MAX_CAPS))
+        caps={}
+        for name,value in result.items():
+            try: caps[name]=checked_url(self.config,value)
+            except AssetError: pass
+        with self.lock:
+            self.caps=caps; self.ready=True
+        return sorted(caps)
+    def get(self,kind,id):
+        if kind not in ('texture','mesh'): raise AssetError('Unknown asset type.')
+        ident=uuid.UUID(id)
+        if not ident.int: raise AssetError('Null asset ID.')
+        key=(kind,ident.hex)
+        with self.lock:
+            if key in self.cache:
+                self.cache.move_to_end(key); return self.cache[key]
+            if not self.ready: raise AssetError('CAPS not ready.')
+            cap=(self.caps.get('GetTexture') if kind=='texture' else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
+        if not cap: raise AssetError('Grid did not grant this asset capability.')
+        if not self.slots.acquire(blocking=False): raise AssetError('Asset loader busy.')
+        try:
+            url=urllib.parse.urlsplit(cap)
+            query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
+            query.append(('texture_id' if kind=='texture' else 'mesh_id',str(ident)))
+            target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
+            req=urllib.request.Request(checked_url(self.config,target),headers={'Accept-Encoding':'identity'})
+            with self.opener.open(req,timeout=10) as response:
+                raw=read_limited(response,MAX_ASSET)
+            data=texture_png(raw) if kind=='texture' else raw
+            if len(data)>MAX_ASSET: raise AssetError('Converted asset exceeds size limit.')
+            with self.lock:
+                if key not in self.cache:
+                    self.cache[key]=data; self.bytes+=len(data)
+                while self.bytes>96*1024*1024 or len(self.cache)>512:
+                    _,old=self.cache.popitem(last=False); self.bytes-=len(old)
+            return data
+        finally:
+            self.slots.release()

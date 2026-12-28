@@ -131,3 +131,12 @@ def chat_message(body):
 def send_chat(agent,session,message):
     raw=message.encode('utf-8')+b'\0'
     return agent.bytes+session.bytes+struct.pack('<H',len(raw))+raw+struct.pack('<Bi',1,0)
+
+def region_terrain(body,name_end):
+    # water + billable + cache id + four obsolete base textures
+    p=name_end+17+4+4+16+64
+    if len(body)<p+96: return None
+    ids=[body[p+i*16:p+(i+1)*16].hex() for i in range(4)]
+    values=struct.unpack_from('<8f',body,p+64)
+    if not all(math.isfinite(x) for x in values): return None
+    return {'textures':ids,'start':list(values[:4]),'range':list(values[4:])}

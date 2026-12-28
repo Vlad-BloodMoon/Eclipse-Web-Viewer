@@ -1,4 +1,5 @@
-import {ObjectStore,buildObjects,mapEntities} from './objects.mjs';
+import {ObjectStore,buildTexturedObjects,mapEntities} from './objects.mjs';
+import {AssetLoader} from './assets.mjs';
 // The login panel is only available when served by the loopback gateway.
 // No credentials are sent from or stored by the public Pages site.
 export async function activateLive(core, callbacks) {
@@ -8,7 +9,7 @@ export async function activateLive(core, callbacks) {
     const response=await fetch('./api/config',{cache:'no-store'});
     if(!response.ok)return;
     config=await response.json();
-    if(config.gateway!=='world-alpha-3')return;
+    if(config.gateway!=='world-alpha-4')return;
   } catch{return;}
   const panel=document.querySelector('#live');
   const login=document.querySelector('#login');
@@ -28,6 +29,7 @@ export async function activateLive(core, callbacks) {
   const loginLayer=document.querySelector('#login-layer'),openLogin=document.querySelector('#open-login'),toolbarLogout=document.querySelector('#toolbar-logout');
   loginLayer.hidden=false;openLogin.hidden=false;openLogin.addEventListener('click',()=>{loginLayer.hidden=false;});document.querySelector('#dismiss-login').addEventListener('click',()=>{loginLayer.hidden=true;});toolbarLogout.addEventListener('click',()=>logout.click());
   let session=null, polling=false, region='Waiting for simulator', drawn=false, dirty=false, lastBuild=0;
+  let loader=null,terrainInfo=null,capsState='Waiting for CAPS';
   let timer=0, objects=new ObjectStore(), objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
   let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0;const keys=new Set();
   const keyFlags={w:1,z:1,s:2,a:4,q:4,d:8,' ':16};
@@ -52,7 +54,7 @@ export async function activateLive(core, callbacks) {
   }
   function finish(message){
     clearTimeout(timer);
-    arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
+    loader?.stop();loader=null;arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
     form.querySelectorAll('input,select').forEach(e=>e.disabled=false);
     callbacks.setOfflineControls(true);
     connection.textContent='Offline'; status.textContent=message;chatInput.disabled=true;chatSend.disabled=true;chatState.textContent='Disconnected';document.querySelector('.mode').textContent='Offline';callbacks.workspace.connection(false);loginLayer.hidden=false;
@@ -68,8 +70,9 @@ export async function activateLive(core, callbacks) {
         if(event.type==='status')status.textContent=event.message;
         else if(event.type==='region'){
           region=event.name||'OpenSimulator region';
-          connection.textContent='Simulator connected';document.querySelector('.mode').textContent=region;callbacks.workspace.connection(true,region,name);loginLayer.hidden=true;callbacks.setWater(active.width,active.height,event.water);chatInput.disabled=false;chatSend.disabled=false;chatState.textContent='Nearby chat · channel 0';
-        } else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height);document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
+          connection.textContent='Simulator connected';document.querySelector('.mode').textContent=region;callbacks.workspace.connection(true,region,name);loginLayer.hidden=true;callbacks.setWater(active.width,active.height,event.water);terrainInfo=event.terrain;callbacks.setTerrainTextures(terrainInfo,active.width,active.height);if(loader?.ready)for(const id of terrainInfo?.textures??[])loader.request('texture',id);chatInput.disabled=false;chatSend.disabled=false;chatState.textContent='Nearby chat · channel 0';
+        } else if(event.type==='caps'){capsState=event.ready?'CAPS ready: '+(event.names.join(', ')||'no asset services advertised'):event.message;document.querySelector('#asset-status').textContent=capsState;if(!event.ready)document.querySelector('#object-summary').textContent='CAPS unavailable — see World info';if(event.ready&&loader){loader.ready=true;for(const id of terrainInfo?.textures??[])loader.request('texture',id);objectDirty=true;}}
+        else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}
         else if(event.type==='objects'){if(objects.apply(event.messageId,Uint8Array.from(atob(event.data),c=>c.charCodeAt(0))))objectDirty=true;}
         else if(event.type==='terrain'){
@@ -87,7 +90,8 @@ export async function activateLive(core, callbacks) {
         if(core.live_terrain_rebuild()){callbacks.uploadScene(region,!drawn);drawn=true;callbacks.invalidate();}
       }
       document.querySelector('#terrain-progress-view').textContent=progress.textContent;
-      if(objectDirty&&(performance.now()-lastObjects>500||result.closed)){objectDirty=false;lastObjects=performance.now();const list=mapEntities(objects),own=list.find(o=>o.uuid===active.agent&&o.pcode===47);if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}callbacks.workspace.updateWorld({items:list,width:active.width,height:active.height,pos,agent:active.agent,region});callbacks.uploadObjects(buildObjects(objects,active.width,active.height,{bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent}));}
+      if(objectDirty&&(performance.now()-lastObjects>500||result.closed)){objectDirty=false;lastObjects=performance.now();const list=mapEntities(objects),own=list.find(o=>o.uuid===active.agent&&o.pcode===47);if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}callbacks.workspace.updateWorld({items:list,width:active.width,height:active.height,pos,agent:active.agent,region});callbacks.uploadObjects(buildTexturedObjects(objects,active.width,active.height,{bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,meshes:loader?.meshes,request:(kind,id)=>loader?.request(kind,id)}));}
+      if(loader)document.querySelector('#asset-status').textContent=capsState+' · '+[...loader.textures.values()].filter(Boolean).length+' textures · '+[...loader.meshes.values()].filter(Boolean).length+' mesh assets · '+loader.pending.size+' pending · '+loader.failures+' unavailable';
       if(result.closed){finish('Simulator session closed. Last scene remains visible.');return;}
     } catch(e){if(session===active)finish('Gateway connection ended: '+e.message);return;}
     finally{polling=false;}
@@ -104,6 +108,7 @@ export async function activateLive(core, callbacks) {
       session=result;name=data.first+' '+data.last;pos=null;ownPosition=null;arrived=false;serial=0;lastFlags=flags=0;keys.clear();
       if(!core.live_terrain_begin(result.width,result.height))throw Error('Unsupported region size.');
       objects=new ObjectStore();objectDirty=false;lastObjects=0;chatLog.replaceChildren();drawn=false;dirty=false;lastBuild=0;region='Waiting for simulator';
+      loader?.stop();terrainInfo=null;capsState='Waiting for CAPS';loader=new AssetLoader(auth(),()=>{objectDirty=true;},callbacks.setTexture);
       callbacks.clearScene();
       connection.textContent='Connecting';progress.textContent='0% of terrain samples';logout.disabled=false;
       status.textContent='Grid accepted login. Waiting for simulator packets.';

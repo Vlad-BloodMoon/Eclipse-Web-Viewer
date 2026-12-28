@@ -8,7 +8,7 @@ const status = document.querySelector('#status');
 const reset = document.querySelector('#reset');
 const camera = { yaw: 0.75, pitch: 0.42, distance: 18, target: [0, 0, 0] };
 let home={distance:18,target:[0,0,0]};
-const initial = () => Object.assign(camera, {yaw:0.75, pitch:0.65, distance:home.distance, target:[...home.target]});
+const initial = () => Object.assign(camera, {yaw:home.yaw??0.75, pitch:home.pitch??0.65, distance:home.distance, target:[...home.target]});
 let alive = true;
 
 async function start() {
@@ -22,13 +22,16 @@ async function start() {
   if (!result.ok) throw new Error('WebAssembly module missing. Build the project first.');
   const { instance } = await WebAssembly.instantiate(await result.arrayBuffer());
   const core = instance.exports;
-  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null;
+  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0;
+  function clearAssets(){for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;terrainConfig=null;terrainBinding=null;}
+  function setTexture(id,bitmap){if(textures.has(id))return;const bytes=bitmap.width*bitmap.height*4;if(textureBytes+bytes>256*1024*1024||textures.size>=512)throw Error('Local GPU texture budget reached');const texture=device.createTexture({size:[bitmap.width,bitmap.height],format:'rgba8unorm-srgb',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});device.queue.copyExternalImageToTexture({source:bitmap},{texture},[bitmap.width,bitmap.height]);textures.set(id,{texture,view:texture.createView()});textureBytes+=bytes;terrainBinding=null;invalidate();}
+  function setTerrainTextures(config,w,h){terrainConfig=config?{...config,w,h}:null;terrainBinding=null;invalidate();}
   const makeBuffer=(vertices)=>{if(!vertices.length)return null;const b=device.createBuffer({size:vertices.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});device.queue.writeBuffer(b,0,vertices);return b;};
-  function uploadObjects(result){objectBuffer?.destroy();objectBuffer=makeBuffer(result.vertices);objectCount=result.vertices.length/6;document.querySelector('#object-summary').textContent=result.rendered+' entities drawn · '+result.proxies+' bounds';document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped'+(result.errors?' · '+result.errors+' decode errors':'');invalidate();}
+  function uploadObjects(result){for(const b of batches)b.buffer?.destroy();batches=result.batches.map(b=>({id:b.id,buffer:makeBuffer(b.vertices),count:b.vertices.length/9}));document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+result.proxies+' bounds';document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+' meshes · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped'+(result.errors?' · '+result.errors+' decode errors':'');invalidate();}
   function setWater(w,h,y){waterBuffer?.destroy();waterBuffer=null;waterCount=0;if(!Number.isFinite(y))return;const a=(w-1)/2,b=(h-1)/2,c=[.12,.43,.58],p=[[-a,y,-b],[a,y,-b],[a,y,b],[-a,y,b]];waterBuffer=makeBuffer(new Float32Array([0,1,2,0,2,3].flatMap(i=>[...p[i],...c])));waterCount=6;invalidate();}
-  function focusPosition(pos,w,h){liveHome={distance:18,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;initial();invalidate();}
+  function focusPosition(pos,w,h,heading){liveHome={distance:8,yaw:Number.isFinite(heading)?heading-Math.PI/2:.75,pitch:.32,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;initial();invalidate();}
   function focusObject(pos,w,h){camera.target=[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]];camera.distance=18;invalidate();}
-  function trackPosition(pos,w,h,follow){liveHome={distance:18,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;if(follow&&document.querySelector('#follow-avatar').checked){camera.target=[...liveHome.target];invalidate();}}
+  function trackPosition(pos,w,h,follow){liveHome={distance:8,yaw:liveHome?.yaw,pitch:.32,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;if(follow&&document.querySelector('#follow-avatar').checked){camera.target=[...liveHome.target];invalidate();}}
   const input=document.querySelector('#file');
   const widthInput=document.querySelector('#region-width');
   const sampleButton=document.querySelector('#sample');
@@ -47,7 +50,7 @@ async function start() {
     document.querySelector('#elevation').textContent=data.min.toFixed(1)+' to '+data.max.toFixed(1)+' m';
   }
   function showFixture() {
-    liveHome=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
+    clearAssets();liveHome=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
     if (!core.scene_load_fixture()) throw Error('Protocol fixture decode failed.');
     uploadScene('Synthetic LayerData protocol fixture');
     status.textContent='Terrain decoded in the browser. Open an R32 file to view your own region.';
@@ -84,6 +87,30 @@ async function start() {
   const waterPipeline=await device.createRenderPipelineAsync({layout:worldLayout,vertex:{module:shader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},fragment:{module:shader,entryPoint:'water',targets:[{format,blend:{color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}}}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}});
   const skyShader=device.createShaderModule({code:`@vertex fn vs(@builtin(vertex_index) n:u32)->@builtin(position) vec4f {let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[n],0.99999,1);}@fragment fn fs(@builtin(position) p:vec4f)->@location(0) vec4f {let t=clamp(p.y/900.0,0.0,1.0);return vec4f(mix(vec3f(.30,.53,.76),vec3f(.72,.83,.88),t),1);}`});
   const skyPipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:skyShader,entryPoint:'vs'},fragment:{module:skyShader,entryPoint:'fs',targets:[{format}]},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'always'}});
+
+  // Per-face asset textures. White fallback until the actual texture arrives.
+  const white=device.createTexture({size:[1,1],format:'rgba8unorm-srgb',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
+  device.queue.writeTexture({texture:white},new Uint8Array([255,255,255,255]),{bytesPerRow:4},[1,1]);
+  const whiteView=white.createView();
+  const sampler=device.createSampler({addressModeU:'repeat',addressModeV:'repeat',magFilter:'linear',minFilter:'linear'});
+  const textureLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},{binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}}]});
+  const texShader=device.createShaderModule({code:
+    "struct Camera { viewProjection: mat4x4<f32> } @group(0) @binding(0) var<uniform> camera: Camera; @group(1) @binding(0) var texSampler:sampler; @group(1) @binding(1) var tex:texture_2d<f32>; struct V { @builtin(position) pos:vec4f, @location(0) color:vec4f, @location(1) uv:vec2f }; @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec4f,@location(2) uv:vec2f)->V {var o:V;o.pos=camera.viewProjection*vec4f(p,1);o.color=c;o.uv=uv;return o;} @fragment fn fs(i:V)->@location(0) vec4f {let t=textureSample(tex,texSampler,i.uv)*i.color;if(t.a<0.20){discard;}return vec4f(pow(max(t.rgb,vec3f(0)),vec3f(1.0/2.2)),1);}"
+  });
+  const texPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[cameraLayout,textureLayout]}),vertex:{module:texShader,entryPoint:'vs',buffers:[{arrayStride:36,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x4'},{shaderLocation:2,offset:28,format:'float32x2'}]}]},fragment:{module:texShader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}});
+  const whiteBinding=device.createBindGroup({layout:textureLayout,entries:[{binding:0,resource:sampler},{binding:1,resource:whiteView}]});
+  function textureBind(id){const t=textures.get(id);if(!t)return whiteBinding;return t.binding??=device.createBindGroup({layout:textureLayout,entries:[{binding:0,resource:sampler},{binding:1,resource:t.view}]});}
+
+  // The simulator supplies four detail texture IDs and start/range at the
+  // four region corners. Blend by interpolated elevation. Not full EEP/PBR.
+  const terrainUniform=device.createBuffer({size:48,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const terrainLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},...Array.from({length:4},(_,i)=>({binding:i+1,visibility:GPUShaderStage.FRAGMENT,texture:{}})),{binding:5,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
+  const landShader=device.createShaderModule({code:
+    "struct Camera { viewProjection:mat4x4f } @group(0) @binding(0) var<uniform> camera:Camera; struct Terrain { low:vec4f, span:vec4f, size:vec4f }; @group(1) @binding(0) var smp:sampler; @group(1) @binding(1) var t0:texture_2d<f32>; @group(1) @binding(2) var t1:texture_2d<f32>; @group(1) @binding(3) var t2:texture_2d<f32>; @group(1) @binding(4) var t3:texture_2d<f32>; @group(1) @binding(5) var<uniform> land:Terrain; struct V { @builtin(position) pos:vec4f,@location(0) world:vec3f,@location(1) color:vec3f }; @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec3f)->V{var o:V;o.pos=camera.viewProjection*vec4f(p,1);o.world=p;o.color=c;return o;} fn interp(v:vec4f,p:vec2f)->f32{return mix(mix(v.x,v.z,p.x),mix(v.y,v.w,p.x),p.y);} @fragment fn fs(i:V)->@location(0) vec4f{let uv=i.world.xz/16.0;let local=clamp(vec2f(i.world.x/land.size.x+.5,.5-i.world.z/land.size.y),vec2f(0),vec2f(1));let low=interp(land.low,local);let span=max(interp(land.span,local),.1);let level=clamp((i.world.y-low)/span*3.0,0.0,3.0);let a=textureSample(t0,smp,uv).rgb;let b=textureSample(t1,smp,uv).rgb;let c=textureSample(t2,smp,uv).rgb;let d=textureSample(t3,smp,uv).rgb;let col=mix(mix(a,b,clamp(level,0.0,1.0)),mix(c,d,clamp(level-2.0,0.0,1.0)),clamp(level-1.0,0.0,1.0));return vec4f(pow(max(col,vec3f(0)),vec3f(1.0/2.2)),1);}"
+  });
+  const landPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[cameraLayout,terrainLayout]}),vertex:{module:landShader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},fragment:{module:landShader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}});
+  function landBind(){if(!terrainConfig)return null;const t=terrainConfig,available=t.textures.map(id=>textures.get(id)?.view);if(!available.some(Boolean))return null;if(!terrainBinding){const first=available.find(Boolean);device.queue.writeBuffer(terrainUniform,0,new Float32Array([...t.start,...t.range,t.w,t.h,0,0]));terrainBinding=device.createBindGroup({layout:terrainLayout,entries:[{binding:0,resource:sampler},...available.map((view,i)=>({binding:i+1,resource:view||first})),{binding:5,resource:{buffer:terrainUniform}}]});}return terrainBinding;}
+
   let depth, width=0, height=0;
   let scheduled=false;
   function draw() {
@@ -106,8 +133,8 @@ async function start() {
     });
     pass.setPipeline(skyPipeline);pass.draw(3);
     pass.setPipeline(pipeline);pass.setBindGroup(0,binding);
-    if(buffer&&count){pass.setVertexBuffer(0,buffer);pass.draw(count);}
-    if(objectBuffer&&objectCount){pass.setVertexBuffer(0,objectBuffer);pass.draw(objectCount);}
+    if(buffer&&count){const land=landBind();if(land){pass.setPipeline(landPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,land);}pass.setVertexBuffer(0,buffer);pass.draw(count);}
+    if(batches.length){pass.setPipeline(texPipeline);pass.setBindGroup(0,binding);for(const b of batches){if(!b.buffer)continue;pass.setBindGroup(1,textureBind(b.id));pass.setVertexBuffer(0,b.buffer);pass.draw(b.count);}}
     if(waterBuffer&&waterCount&&document.querySelector('#water-visible').checked){pass.setPipeline(waterPipeline);pass.setBindGroup(0,binding);pass.setVertexBuffer(0,waterBuffer);pass.draw(waterCount);}pass.end();
     device.queue.submit([encoder.finish()]);
   }
@@ -136,7 +163,7 @@ async function start() {
       status.textContent='Decoding local terrain…';
       const bytes=await file.arrayBuffer();
       if(!alive)return;
-      liveHome=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
+      clearAssets();liveHome=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
       loadTerrain(core,bytes,width,height);
       uploadScene(file.name);
       status.textContent='Local R32 terrain loaded. No file was uploaded.';
@@ -147,6 +174,6 @@ async function start() {
   sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
   invalidate();
-  activateLive(core,{uploadScene,uploadObjects,setWater,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
+  activateLive(core,{uploadScene,uploadObjects,setWater,setTexture,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});

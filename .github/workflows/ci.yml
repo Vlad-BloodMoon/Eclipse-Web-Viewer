@@ -17,6 +17,10 @@ jobs:
         run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
       - name: Test Rust core
         run: cargo +stable test --locked --manifest-path crates/eclipse-core/Cargo.toml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install Pillow==13.0.0
       - name: Test local gateway with mock simulator
         run: python3 -m unittest discover -s gateway -p 'test_*.py'
       - name: Test JavaScript
@@ -25,6 +29,7 @@ jobs:
           node --check web/live.mjs
           node --check web/workspace.mjs
           node scripts/test-objects.mjs
+          node scripts/test-assets.mjs
           node scripts/test-math.mjs
       - name: Build static web viewer
         run: bash scripts/build.sh
