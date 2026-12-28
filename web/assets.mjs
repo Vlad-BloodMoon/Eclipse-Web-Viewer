@@ -53,7 +53,7 @@ export async function decodeMesh(bytes){
 }
 
 export class AssetLoader {
- constructor(auth,onChange,onTexture,concurrency=4){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.retrying=new Map();this.retried=new Set();}
+ constructor(auth,onChange,onTexture,concurrency=4){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;}
  request(kind,id,priority=0){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
    const map=kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:this.textures,key=kind+id;
@@ -69,25 +69,27 @@ export class AssetLoader {
  endFrame(){for(const [key,item] of this.queue){if(item.frame!==this.frame){this.queue.delete(key);this.pending.delete(key);}}this.schedule();}
  schedule(){if(this.scheduled||this.closed)return;this.scheduled=true;queueMicrotask(()=>{this.scheduled=false;this.pump();});}
  pump(){
+   if(performance.now()<this.pauseUntil){if(!this.pauseTimer)this.pauseTimer=setTimeout(()=>{this.pauseTimer=0;this.schedule();},Math.max(1,this.pauseUntil-performance.now()));return;}
    while(!this.closed&&this.active<this.concurrency&&this.queue.size){
      let next,mesh,texture;for(const item of this.queue.values()){if(!next||item.priority<next.priority)next=item;if(item.kind!=='texture'&&(!mesh||item.priority<mesh.priority))mesh=item;if(item.kind==='texture'&&(!texture||item.priority<texture.priority))texture=item;}
      const kinds=[...this.inflight.keys()];
      if(next.priority>-1000&&this.active){if(mesh&&!kinds.some(k=>k.startsWith('mesh')||k.startsWith('sculpt')))next=mesh;else if(texture&&!kinds.some(k=>k.startsWith('texture')))next=texture;}
      const {kind,id,key}=next;this.queue.delete(key);this.active++;this.inflight.set(key,performance.now());
      this.fetch(kind,id).catch(error=>{if(!this.closed){
-       if(error.retryable&&!this.retried.has(key)){this.retried.add(key);this.retrying.set(key,setTimeout(()=>{this.retrying.delete(key);const want=this.desired.get(key);if(want&&!this.closed)this.request(want.kind,want.id,want.priority);},5000));}
+       if(error.busy){this.busyCount++;this.pauseUntil=Math.max(this.pauseUntil,performance.now()+1200);const want=this.desired.get(key);if(want)this.queue.set(key,{...want,key,frame:this.frame});}
+       else if(error.retryable&&!this.retried.has(key)){this.retried.add(key);this.retrying.set(key,setTimeout(()=>{this.retrying.delete(key);const want=this.desired.get(key);if(want&&!this.closed)this.request(want.kind,want.id,want.priority);},5000));}
        else{(kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:this.textures).set(id,null);this.failures++;}
      }}).finally(()=>{
-       this.active--;this.pending.delete(key);this.inflight.delete(key);
-       if(!this.closed){if(!this.retrying.has(key))this.onChange(kind,id);this.schedule();}
+       this.active--;this.inflight.delete(key);if(!this.queue.has(key))this.pending.delete(key);
+       if(!this.closed){if(!this.retrying.has(key)&&!this.queue.has(key))this.onChange(kind,id);this.schedule();}
      });
    }
  }
  async fetch(kind,id){
    let response;
-   try{response=await fetch('./api/asset/'+(kind==='sculpt'?'texture':kind)+'/'+id,{headers:this.auth,cache:'no-store',signal:AbortSignal.any([this.abort.signal,AbortSignal.timeout(20000)])});}
+   try{response=await fetch('./api/asset/'+(kind==='sculpt'?'texture':kind)+'/'+id,{headers:this.auth,cache:'no-store',signal:AbortSignal.any([this.abort.signal,AbortSignal.timeout(90000)])});}
    catch(error){const failure=Error(String(error.message??error));failure.retryable=true;throw failure;}
-   if(!response.ok){const error=Error('Asset fetch failed: '+response.status);error.retryable=[502,503,504].includes(response.status);throw error;}
+   if(!response.ok){const error=Error('Asset fetch failed: '+response.status);error.busy=response.status===503;error.retryable=[502,504].includes(response.status);throw error;}
    if(kind==='mesh'){
      const data=await decodeMesh(new Uint8Array(await response.arrayBuffer()));if(!this.closed){const bytes=data.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+f.uv.byteLength+f.indices.byteLength:0),0);if(this.meshBytes+bytes>128*1024*1024)throw Error('Local mesh budget reached');this.meshBytes+=bytes;this.meshes.set(id,data);}
    }else if(kind==='sculpt'){
@@ -95,9 +97,9 @@ export class AssetLoader {
      try{if(!this.closed){const w=Math.min(128,bitmap.width),h=Math.min(128,bitmap.height),canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,0,0,w,h);if(this.sculptBytes+w*h*4>32*1024*1024)throw Error('Local sculpt map budget reached');this.sculptBytes+=w*h*4;this.sculpts.set(id,{width:w,height:h,pixels:ctx.getImageData(0,0,w,h).data});}}finally{bitmap.close();}
    }else{
      const bitmap=await createImageBitmap(await response.blob());
-     try{if(!this.closed){await this.onTexture(id,bitmap);if(!this.closed)this.textures.set(id,true);}}finally{bitmap.close();}
+     try{if(!this.closed){await this.onTexture(id,bitmap,response.headers.get("X-Texture-Alpha")!=="opaque");if(!this.closed)this.textures.set(id,true);}}finally{bitmap.close();}
    }
  }
- stop(){this.closed=true;this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();}
+ stop(){this.closed=true;clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();}
 }
 

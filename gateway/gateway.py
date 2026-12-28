@@ -2,12 +2,12 @@
 import argparse, base64, collections, hashlib, http.server, ipaddress, json, math
 import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client
 import lludp as udp
-from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,origin as cap_origin
+from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,warm_texture_decoder,texture_alpha,origin as cap_origin
 
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-8'
+VERSION='world-alpha-9'
 
 class GatewayError(Exception): pass
 
@@ -275,7 +275,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except Exception: self.reply(502,{'error':'Asset fetch failed.'})
             else:
                 try:
-                    self.send_response(200); self.send_header('Content-Type','image/png' if kind=='texture' else 'application/octet-stream'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+                    self.send_response(200); self.send_header('Content-Type','image/png' if kind=='texture' else 'application/octet-stream'); self.send_header('Content-Length',str(len(data)));
+                    if kind=='texture': self.send_header('X-Texture-Alpha',texture_alpha(data))
+                    self.end_headers(); self.wfile.write(data)
                 except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError): pass
             return
         if self.path.startswith('/api/'): self.reply(404,{'error':'Unknown endpoint.'}); return
@@ -379,6 +381,8 @@ def main():
     base=pathlib.Path(sys.executable).parent/'web' if getattr(sys,'frozen',False) else pathlib.Path(__file__).resolve().parent.parent/'dist'
     web_dir=config.web_dir or base
     if not (web_dir/'index.html').is_file(): raise SystemExit('Web files missing; build the viewer or extract the full archive.')
+    print('Initializing local texture decoder (first start may take a moment)...',flush=True)
+    warm_texture_decoder()
     server=Gateway(config,web_dir)
     print('Local viewer: '+server.origin+'/',flush=True)
     if config.insecure: print('WARNING: Grid login uses HTTP; password hash can be intercepted and reused.',flush=True)

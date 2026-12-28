@@ -67,6 +67,14 @@ class Tests(unittest.TestCase):
             with self.assertRaises(AssetTimeout): bounded_asset_get(cfg,url+'/asset',deadline=.3)
             self.assertLess(time.monotonic()-start,2.0)
         finally: release.set();server.shutdown();server.server_close()
+    def test_texture_alpha_preserved(self):
+        from assets import texture_png, texture_alpha, warm_texture_decoder
+        warm_texture_decoder()
+        for opacity,expected in [(255,'opaque'),(128,'possible'),(0,'possible')]:
+            raw=io.BytesIO();Image.new('RGBA',(8,8),(20,40,60,opacity)).save(raw,format='PNG')
+            result=texture_png(raw.getvalue())
+            self.assertEqual(texture_alpha(result),expected)
+            self.assertEqual(Image.open(io.BytesIO(result)).convert('RGBA').getpixel((0,0)),(20,40,60,opacity))
     def test_packet_roundtrip_and_bounds(self):
         packet=udp.frame(udp.HANDSHAKE,b'\0'*1024,44,True,True)
         flags,seq,msg,body,acks=udp.parse(packet)
@@ -224,10 +232,13 @@ class Tests(unittest.TestCase):
                 self.assertTrue(server.session.assets.ready)
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':64},token=token)[0],200)
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1000},token=token)[0],400)
-                self.assertEqual(Image.open(io.BytesIO(asset('texture'))).getpixel((0,0)),(220,190,130,255))
+                self.assertEqual(Image.open(io.BytesIO(asset('texture'))).convert('RGBA').getpixel((0,0)),(220,190,130,255))
                 self.assertEqual(asset('mesh'),b'mesh fixture');self.assertEqual(server.session.assets.metrics()['downloads'],2)
                 next_assets=Assets(config,caporigin+'/seed',agent);next_assets.negotiate()
-                self.assertEqual(next_assets.get('mesh',asset_id.hex),b'mesh fixture');self.assertEqual(next_assets.disk_hits,1)
+                for _ in range(4):self.assertTrue(next_assets.slots.acquire(blocking=False))
+                try:self.assertEqual(next_assets.get('mesh',asset_id.hex),b'mesh fixture');self.assertEqual(next_assets.disk_hits,1)
+                finally:
+                    for _ in range(4):next_assets.slots.release()
                 with self.assertRaises(AssetError): checked_url(config,'http://169.254.169.254/seed')
                 with self.assertRaises(AssetError): parse_caps(b'<!DOCTYPE llsd><llsd/>')
                 self.assertEqual(call('POST','/api/controls',{'flags':64,'serial':0,'heading':0},token=token)[0],400)

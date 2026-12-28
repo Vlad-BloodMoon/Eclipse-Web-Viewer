@@ -24,7 +24,7 @@ async function start() {
   const core = instance.exports;
   let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0;
   function clearAssets(){for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;terrainConfig=null;terrainBinding=null;}
-  function setTexture(id,bitmap){
+  function setTexture(id,bitmap,alpha=true){
     if(textures.has(id))return;
     if(textures.size>=1024)throw Error('Local GPU texture count limit reached');
     const budget=256*1024*1024;let w=bitmap.width,h=bitmap.height,source=bitmap;
@@ -37,7 +37,7 @@ async function start() {
     }
     const bytes=w*h*4;if(bytes>available)throw Error('Local GPU texture budget reached');
     const texture=device.createTexture({size:[w,h],format:'rgba8unorm-srgb',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
-    device.queue.copyExternalImageToTexture({source},{texture},[w,h]);textures.set(id,{texture,view:texture.createView()});textureBytes+=bytes;
+    device.queue.copyExternalImageToTexture({source},{texture},[w,h]);textures.set(id,{texture,view:texture.createView(),alpha});textureBytes+=bytes;
     if(terrainConfig?.textures.includes(id))terrainBinding=null;invalidate();
   }
   function setTerrainTextures(config,w,h){terrainConfig=config?{...config,w,h}:null;terrainBinding=null;invalidate();}
@@ -46,12 +46,12 @@ async function start() {
     const old=new Map(batches.map(b=>[b.id,b])),next=[];
     for(const b of result.batches){
       const previous=old.get(b.id);old.delete(b.id);
-      if(b.vertices===null){if(previous)next.push(previous);continue;}
+      if(b.vertices===null){if(previous)next.push({...previous,hasAlpha:b.hasAlpha});continue;}
       const count=b.vertices.length/9;
       if(previous?.buffer&&previous.capacity>=b.vertices.byteLength&&count){
-        device.queue.writeBuffer(previous.buffer,0,b.vertices);next.push({...previous,count});
+        device.queue.writeBuffer(previous.buffer,0,b.vertices);next.push({...previous,count,hasAlpha:b.hasAlpha});
       }else{
-        previous?.buffer?.destroy();next.push({id:b.id,buffer:makeBuffer(b.vertices),count,capacity:b.vertices.byteLength});
+        previous?.buffer?.destroy();next.push({id:b.id,buffer:makeBuffer(b.vertices),count,capacity:b.vertices.byteLength,hasAlpha:b.hasAlpha});
       }
     }
     for(const b of old.values())b.buffer?.destroy();batches=next;
@@ -125,10 +125,57 @@ async function start() {
   const whiteView=white.createView();
   const sampler=device.createSampler({addressModeU:'repeat',addressModeV:'repeat',magFilter:'linear',minFilter:'linear'});
   const textureLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},{binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}}]});
-  const texShader=device.createShaderModule({code:
-    "struct Camera { viewProjection: mat4x4<f32> } @group(0) @binding(0) var<uniform> camera: Camera; @group(1) @binding(0) var texSampler:sampler; @group(1) @binding(1) var tex:texture_2d<f32>; struct V { @builtin(position) pos:vec4f, @location(0) color:vec4f, @location(1) uv:vec2f }; @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec4f,@location(2) uv:vec2f)->V {var o:V;o.pos=camera.viewProjection*vec4f(p,1);o.color=c;o.uv=uv;return o;} @fragment fn fs(i:V)->@location(0) vec4f {let t=textureSample(tex,texSampler,i.uv)*i.color;if(t.a<0.20){discard;}return vec4f(pow(max(t.rgb,vec3f(0)),vec3f(1.0/2.2)),1);}"
+  // Opaque and partial-alpha fragments are rendered separately. Weighted
+  // blended order-independent transparency avoids sorting thousands of faces.
+  const texShader=device.createShaderModule({code:`
+    struct Camera { viewProjection: mat4x4<f32> }
+    @group(0) @binding(0) var<uniform> camera: Camera;
+    @group(1) @binding(0) var texSampler:sampler;
+    @group(1) @binding(1) var tex:texture_2d<f32>;
+    struct V { @builtin(position) pos:vec4f, @location(0) color:vec4f, @location(1) uv:vec2f }
+    @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec4f,@location(2) uv:vec2f)->V {
+      var o:V;o.pos=camera.viewProjection*vec4f(p,1);o.color=c;o.uv=uv;return o;
+    }
+    fn surface(i:V)->vec4f{
+      let t=textureSample(tex,texSampler,i.uv)*i.color;
+      return vec4f(pow(max(t.rgb,vec3f(0)),vec3f(1.0/2.2)),t.a);
+    }
+    @fragment fn fs(i:V)->@location(0) vec4f {
+      let t=surface(i);if(t.a<0.995){discard;}return vec4f(t.rgb,1);
+    }
+    struct TransOut { @location(0) accum:vec4f, @location(1) reveal:vec4f }
+    @fragment fn fsTrans(i:V)->TransOut {
+      let t=surface(i);if(t.a<0.02||t.a>=0.995){discard;}
+      let w=clamp(t.a*8.0+0.01,0.01,8.0)*clamp(pow(1.0-i.pos.z*0.9,3.0)*100.0,0.01,10.0);
+      var o:TransOut;o.accum=vec4f(t.rgb*t.a*w,t.a*w);o.reveal=vec4f(t.a);return o;
+    }`
   });
-  const texPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[cameraLayout,textureLayout]}),vertex:{module:texShader,entryPoint:'vs',buffers:[{arrayStride:36,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x4'},{shaderLocation:2,offset:28,format:'float32x2'}]}]},fragment:{module:texShader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}});
+  const texLayout=device.createPipelineLayout({bindGroupLayouts:[cameraLayout,textureLayout]});
+  const texVertex={module:texShader,entryPoint:'vs',buffers:[{arrayStride:36,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x4'},{shaderLocation:2,offset:28,format:'float32x2'}]}]};
+  const texPipeline=await device.createRenderPipelineAsync({layout:texLayout,vertex:texVertex,fragment:{module:texShader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}});
+  const addBlend={srcFactor:'one',dstFactor:'one',operation:'add'};
+  const revealBlend={srcFactor:'zero',dstFactor:'one-minus-src-alpha',operation:'add'};
+  const transPipeline=await device.createRenderPipelineAsync({layout:texLayout,vertex:texVertex,fragment:{module:texShader,entryPoint:'fsTrans',targets:[{format:'rgba16float',blend:{color:addBlend,alpha:addBlend}},{format:'r8unorm',blend:{color:revealBlend,alpha:revealBlend}}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}});
+  const compositeShader=device.createShaderModule({code:`
+    @group(0) @binding(0) var accum:texture_2d<f32>;
+    @group(0) @binding(1) var reveal:texture_2d<f32>;
+    @vertex fn vs(@builtin(vertex_index) n:u32)->@builtin(position) vec4f {
+      let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[n],0,1);
+    }
+    @fragment fn fs(@builtin(position) p:vec4f)->@location(0) vec4f {
+      let a=textureLoad(accum,vec2i(p.xy),0);let r=textureLoad(reveal,vec2i(p.xy),0).r;
+      return vec4f(a.rgb/max(a.a,0.0001),1.0-r);
+    }`});
+  const compositePipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:compositeShader,entryPoint:'vs'},fragment:{module:compositeShader,entryPoint:'fs',targets:[{format,blend:{color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}}}]},primitive:{topology:'triangle-list'}});
+  let accumTexture,revealTexture,compositeBinding;
+  function clearTrans(){accumTexture?.destroy();revealTexture?.destroy();accumTexture=revealTexture=compositeBinding=null;}
+  function ensureTrans(){
+    if(accumTexture)return;
+    const usage=GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING;
+    accumTexture=device.createTexture({size:[width,height],format:'rgba16float',usage});
+    revealTexture=device.createTexture({size:[width,height],format:'r8unorm',usage});
+    compositeBinding=device.createBindGroup({layout:compositePipeline.getBindGroupLayout(0),entries:[{binding:0,resource:accumTexture.createView()},{binding:1,resource:revealTexture.createView()}]});
+  }
   const whiteBinding=device.createBindGroup({layout:textureLayout,entries:[{binding:0,resource:sampler},{binding:1,resource:whiteView}]});
   function textureBind(id){const t=textures.get(id);if(!t)return whiteBinding;return t.binding??=device.createBindGroup({layout:textureLayout,entries:[{binding:0,resource:sampler},{binding:1,resource:t.view}]});}
 
@@ -157,15 +204,16 @@ async function start() {
     const w=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientWidth*dpr)));
     const h=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientHeight*dpr)));
     if (w!==width || h!==height) {
-      width=w; height=h; canvas.width=w; canvas.height=h; depth?.destroy();
+      width=w; height=h; canvas.width=w; canvas.height=h; depth?.destroy();clearTrans();
       depth=device.createTexture({size:[w,h],format:'depth24plus',usage:GPUTextureUsage.RENDER_ATTACHMENT});
     }
     const {yaw,pitch,distance,target}=camera;
     const eye=[target[0]+distance*Math.cos(pitch)*Math.sin(yaw),target[1]+distance*Math.sin(pitch),target[2]+distance*Math.cos(pitch)*Math.cos(yaw)];
     device.queue.writeBuffer(uniforms,0,multiply(perspective(Math.PI/3,width/height,Math.max(0.1,camera.distance/10000),Math.max(1000,camera.distance+span*4)),lookAt(eye,target)));
     const encoder=device.createCommandEncoder();
+    const colorView=context.getCurrentTexture().createView();
     const pass=encoder.beginRenderPass({
-      colorAttachments:[{view:context.getCurrentTexture().createView(),clearValue:{r:0.075,g:0.105,b:0.16,a:1},loadOp:'clear',storeOp:'store'}],
+      colorAttachments:[{view:colorView,clearValue:{r:0.075,g:0.105,b:0.16,a:1},loadOp:'clear',storeOp:'store'}],
       depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}
     });
     pass.setPipeline(skyPipeline);pass.draw(3);
@@ -173,6 +221,18 @@ async function start() {
     if(buffer&&count){const land=landBind();if(land){pass.setPipeline(landPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,land);}pass.setVertexBuffer(0,buffer);pass.draw(count);}
     if(batches.length){pass.setPipeline(texPipeline);pass.setBindGroup(0,binding);for(const b of batches){if(!b.buffer)continue;pass.setBindGroup(1,textureBind(b.id));pass.setVertexBuffer(0,b.buffer);pass.draw(b.count);}}
     if(waterBuffer&&waterCount&&document.querySelector('#water-visible').checked){pass.setPipeline(waterPipeline);pass.setBindGroup(0,binding);pass.setVertexBuffer(0,waterBuffer);pass.draw(waterCount);}pass.end();
+    const translucent=batches.filter(b=>b.buffer&&(b.hasAlpha||textures.get(b.id)?.alpha));
+    if(translucent.length){
+      ensureTrans();
+      const transparent=encoder.beginRenderPass({
+        colorAttachments:[{view:accumTexture.createView(),clearValue:{r:0,g:0,b:0,a:0},loadOp:'clear',storeOp:'store'},{view:revealTexture.createView(),clearValue:{r:1,g:1,b:1,a:1},loadOp:'clear',storeOp:'store'}],
+        depthStencilAttachment:{view:depth.createView(),depthLoadOp:'load',depthStoreOp:'store'}
+      });
+      transparent.setPipeline(transPipeline);transparent.setBindGroup(0,binding);
+      for(const b of translucent){transparent.setBindGroup(1,textureBind(b.id));transparent.setVertexBuffer(0,b.buffer);transparent.draw(b.count);}transparent.end();
+      const composite=encoder.beginRenderPass({colorAttachments:[{view:colorView,loadOp:'load',storeOp:'store'}]});
+      composite.setPipeline(compositePipeline);composite.setBindGroup(0,compositeBinding);composite.draw(3);composite.end();
+    }
     device.queue.submit([encoder.finish()]);
   }
   function invalidate(){ if (!scheduled && alive) {scheduled=true;requestAnimationFrame(draw);} }

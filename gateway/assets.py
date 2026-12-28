@@ -110,15 +110,30 @@ def parse_caps(data):
             result[key.text]=value.text
     return result
 
-def texture_png(data):
-    from PIL import Image,features
+def warm_texture_decoder():
+    # Load the native OpenJPEG/Pillow plugins once, before the HTTP listener
+    # accepts concurrent work (not four first imports inside asset requests).
+    from PIL import Image,features,Jpeg2KImagePlugin,PngImagePlugin,JpegImagePlugin
     if not features.check('jpg_2000'): raise AssetError('JPEG2000 decoder missing.')
+    # Exercise native codec paths once with a tiny synthetic image.
+    fixture=io.BytesIO();Image.new('RGB',(8,8),(100,120,140)).save(fixture,format='JPEG2000')
+    texture_png(fixture.getvalue())
+    return Image
+
+def texture_alpha(data):
+    # Existing RGBA PNG cache files may contain transparency. New opaque
+    # textures use RGB PNG and can skip the translucent rendering pass.
+    return 'opaque' if data.startswith(b'\x89PNG\r\n\x1a\n') and len(data)>25 and data[25]==2 else 'possible'
+
+def texture_png(data):
+    from PIL import Image
     with Image.open(io.BytesIO(data),formats=['JPEG2000','PNG','JPEG']) as image:
         if image.width<1 or image.height<1 or image.width*image.height>16*1024*1024:
             raise AssetError('Texture exceeds pixel limit.')
         image.thumbnail((1024,1024),Image.Resampling.LANCZOS)
         rgba=image.convert('RGBA')
-        out=io.BytesIO(); rgba.save(out,format='PNG',compress_level=1)
+        converted=rgba.convert('RGB') if rgba.getchannel('A').getextrema()==(255,255) else rgba
+        converted.info.clear();out=io.BytesIO(); converted.save(out,format='PNG',compress_level=1)
         return out.getvalue()
 
 class DiskCache:
@@ -181,11 +196,11 @@ class Assets:
         self.config=config; self.seed=seed; self.caps={}; self.ready=False; self.lock=threading.Lock()
         self.slots=threading.BoundedSemaphore(CONCURRENT_ASSETS); self.cache=collections.OrderedDict(); self.bytes=0
         self.disk=DiskCache(config.asset_cache,config.login_uri+"|"+str(agent)) if agent and getattr(config,"asset_cache",None) else None
-        self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0; self.attempts=0; self.fetch_errors=0
+        self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0; self.attempts=0; self.fetch_errors=0; self.decode_count=0; self.decoding=0; self.busy=0
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
     def metrics(self):
         with self.lock:
-            return dict(attempts=self.attempts,errors=self.fetch_errors,downloads=self.downloads,transferMs=round(1000*self.transfer_seconds/max(1,self.downloads)),decodeMs=round(1000*self.decode_seconds/max(1,self.downloads)),downloadBytes=self.download_bytes)
+            return dict(attempts=self.attempts,errors=self.fetch_errors,downloads=self.downloads,transferMs=round(1000*self.transfer_seconds/max(1,self.downloads)),decodeMs=round(1000*self.decode_seconds/max(1,self.decode_count)),decoding=self.decoding,busy=self.busy,downloadBytes=self.download_bytes)
     def negotiate(self):
         if not self.seed: raise AssetError('Grid returned no seed capability.')
         url=checked_url(self.config,self.seed)
@@ -211,12 +226,14 @@ class Assets:
             if not self.ready: raise AssetError('CAPS not ready.')
             cap=(self.caps.get('GetTexture') if kind=='texture' else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
         if not cap: raise AssetError('Grid did not grant this asset capability.')
-        if not self.slots.acquire(blocking=False): raise AssetBusy('Asset loader busy.')
+        cached=self.disk.get(*key) if self.disk else None
+        if cached is not None:
+            with self.lock: self.disk_hits+=1
+            return cached
+        if not self.slots.acquire(blocking=False):
+            with self.lock:self.busy+=1
+            raise AssetBusy('Asset loader busy.')
         try:
-            cached=self.disk.get(*key) if self.disk else None
-            if cached is not None:
-                with self.lock: self.disk_hits+=1
-                return cached
             url=urllib.parse.urlsplit(cap)
             query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
             query.append(('texture_id' if kind=='texture' else 'mesh_id',str(ident)))
@@ -225,10 +242,14 @@ class Assets:
             start=time.monotonic()
             raw=bounded_asset_get(self.config,target)
             transferred=time.monotonic()
-            data=texture_png(raw) if kind=='texture' else raw
-            decoded=time.monotonic()
             with self.lock:
-                self.downloads+=1; self.transfer_seconds+=transferred-start; self.decode_seconds+=decoded-transferred; self.download_bytes+=len(raw)
+                self.downloads+=1; self.transfer_seconds+=transferred-start; self.download_bytes+=len(raw); self.decoding+=int(kind=='texture')
+            try:
+                data=texture_png(raw) if kind=='texture' else raw
+            finally:
+                if kind=='texture':
+                    with self.lock:
+                        self.decoding-=1;self.decode_count+=1;self.decode_seconds+=time.monotonic()-transferred
             if len(data)>MAX_ASSET: raise AssetError('Converted asset exceeds size limit.')
             with self.lock:
                 if key not in self.cache:

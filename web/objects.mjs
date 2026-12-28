@@ -121,7 +121,7 @@ export function buildObjects(store,width,height,{bounds=true,markers=true,agent=
 // Render batches grouped by actual face texture; mesh LODs are decoded by
 // assets.mjs. Unsupported parametric shapes keep the explicit bounds option.
 export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),limit=240000}={}){
- const groups=new Map();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0;
+ const groups=new Map(),alphaGroups=new Set();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0;
  const order=[];
  for(const o of store.items.values()){
    const t=world(o,store.items);if(!t)continue;
@@ -168,11 +168,11 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   const getWorld=v=>{const p=add(t.pos,rotate(t.rot,v.map((n,i)=>n*(av?[.55,.55,1.75][i]:o.scale[i]))));return [p[0]-(width-1)/2,p[2],(height-1)/2-p[1]];};
   let drawn=false;
   for(const piece of pieces){
-   const f=av||proxy?{...white,color:av?(o.uuid===agent?[.91,.73,.38,1]:[.27,.8,.69,1]):[.47,.53,.6,1]}:(o.faces?.[piece.face]??{...white,color:o.rgba??white.color});
+   const f=av||proxy?{...white,color:av?(o.uuid===agent?[.91,.73,.38,1]:[.27,.8,.69,1]):[.47,.53,.6,o.rgba?.[3]??1]}:(o.faces?.[piece.face]??{...white,color:o.rgba??white.color});
    if(f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')continue;
    const texture=f.id==='5748deccf629461c9a36a35a221fe21f'||/^0+$/.test(f.id)?'':f.id;
    if(texture)request('texture',texture,priority);
-   const id=texture||'',indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
+   const id=texture||'';if(f.color[3]<.995)alphaGroups.add(id);const indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
    const n=indices?.length??3;
    if(triangles+n/3>limit){skipped++;break;}
    let arr=groups.get(id);if(!arr){if(groups.size>=768){skipped++;continue;}arr=[];groups.set(id,arr);}
@@ -193,7 +193,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   }
   if(drawn){rendered++;if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else meshCount++;}else if(!av)primCount++;}
  }
- return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,errors:store.errors};
+ return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,errors:store.errors};
 }
 
 

@@ -71,3 +71,18 @@ assert.equal(rendered.sculptCount,1);assert.equal(rendered.proxies,0);assert(ren
 const ordinary=new ObjectStore();ordinary.items.set(1,{id:1,pcode:9,state:0,scale:[2,2,2],pos:[100,100,25],rot:[0,0,0,1],parent:0,sculpt:false,form:{path:16,profile:1,begin:2000,end:3000,args:[150,100,20,0,25,0,0,0,0,0,0],profileBegin:0,profileEnd:0,hollow:0},faces});
 const complex=buildTexturedObjects(ordinary,256,256);assert.equal(complex.primCount,1);assert.equal(complex.proxies,0);assert(complex.batches.every(b=>b.vertices.every(Number.isFinite)));
 console.log('Real RGB sculpt map stitching and deformed straight prim fixtures passed');
+
+// Busy server responses must not permanently fail an asset or consume its
+// ordinary retry allowance. Simulate several 503 responses, then completion.
+const busyLoader=new AssetLoader({},()=>{},()=>{},1);busyLoader.ready=true;let attempts=0;
+busyLoader.fetch=async()=>{if(++attempts<4){const e=Error('busy');e.busy=true;throw e;}busyLoader.textures.set(ids[0],true);};
+busyLoader.request('texture',ids[0],0);
+for(let i=0;i<4;i++){await new Promise(r=>setImmediate(r));assert.equal(busyLoader.failures,0);if(i<3){assert.equal(busyLoader.pending.size,1);clearTimeout(busyLoader.pauseTimer);busyLoader.pauseTimer=0;busyLoader.pauseUntil=0;busyLoader.schedule();}}
+assert.equal(busyLoader.textures.get(ids[0]),true);assert.equal(busyLoader.busyCount,3);busyLoader.stop();
+console.log('Busy CAPS responses safely deferred without false unavailable assets');
+const translucentFaces=faces.map(f=>({...f,color:[1,1,1,.4]}));
+sc.items.get(1).faces=translucentFaces;
+const alphaResult=buildTexturedObjects(sc,256,256,{sculpts:new Map([['map',image]]),position:[99,100,25]});
+assert(alphaResult.batches[0].hasAlpha);
+assert(Math.abs(alphaResult.batches[0].vertices[6]-.4)<1e-6);
+console.log('Per-face opacity survives scene construction and flags translucent batches');
