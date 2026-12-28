@@ -133,3 +133,11 @@ console.log('Mesh LOD fallback, budget priority, complete-object budget and holl
  circularStore.items.get(1).form={...form,hollow:10000};const unsupported=buildTexturedObjects(circularStore,256,256,{bounds:false});assert.equal(unsupported.unsupportedShapes.torus,1);
  console.log('TextureEntry material fields and basic circular-path profile geometry passed');
 }
+
+{
+ const {planarUV}=await import('../web/objects.mjs');
+ assert.deepEqual(planarUV([0,.25,.25],[1,0,0],[1,2,4]),[1.5,2.5]);
+ assert.deepEqual(planarUV([.25,0,.25],[0,1,0],[2,1,4]),[-.5,2.5]);
+ assert.deepEqual(planarUV([.25,.25,0],[0,0,1],[2,4,1]),[1.5,2.5]);
+ console.log('LLFace planar texture projection: positive X/Y/Z normals and nonuniform object scale passed');
+}

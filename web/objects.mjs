@@ -174,6 +174,16 @@ export function buildObjects(store,width,height,{bounds=true,markers=true,agent=
 
 // Render batches grouped by actual face texture; mesh LODs are decoded by
 // assets.mjs. Unsupported parametric shapes keep the explicit bounds option.
+// LLFace planar texgen uses object-space position scaled in metres and the
+// unscaled face normal. The returned UV has the same LL orientation as mesh
+// coordinates; TextureEntry rotation/repeats/offset and image V flip follow.
+export function planarUV(p,n,scale){
+ const len=Math.hypot(...n)||1,[nx,ny,nz]=n.map(x=>x/len),v=p.map((x,i)=>x*scale[i]);
+ const b=Math.abs(nx)>=.5?[0,nx<0?-1:1,0]:[ny>0?-1:1,0,0];
+ const t=[b[1]*nz-b[2]*ny,b[2]*nx-b[0]*nz,b[0]*ny-b[1]*nx];
+ const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+ return [.5+2*dot(b,v),.5-2*dot(t,v)];
+}
 export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),primCore=null,limit=240000}={}){
  const groups=new Map(),alphaGroups=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
  const order=[];
@@ -286,15 +296,17 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     const [a,b,c]=local.map(getWorld),ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2],nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
     const shade=f.fullbright?1:.64+.36*Math.abs((nx*.37+ny*.83+nz*.41)/(Math.hypot(nx,ny,nz)||1));
     const normals=piece.mesh?.normals;
-    let axis=2;
-    if(!uv){
+    let axis=2,localNormal;
+    if(!uv||f.texgen===2&&!normals){
       const [p,q,r]=local,ax=q[0]-p[0],ay=q[1]-p[1],az=q[2]-p[2],bx=r[0]-p[0],by=r[1]-p[1],bz=r[2]-p[2];
-      const x=Math.abs(ay*bz-az*by),y=Math.abs(az*bx-ax*bz),z=Math.abs(ax*by-ay*bx);
+      localNormal=[ay*bz-az*by,az*bx-ax*bz,ax*by-ay*bx];
+      const [x,y,z]=localNormal.map(Math.abs);
       axis=x>=y&&x>=z?0:y>=z?1:2;
     }
     const ids=[i0,i1,i2],points=[a,b,c];
     for(let k=0;k<3;k++){
-      const p=local[k],id=ids[k],w=points[k],x=piece.uv?piece.uv[k][0]-.5:uv?uv[id*2]-.5:axis===0?p[1]:p[0],y=piece.uv?piece.uv[k][1]-.5:uv?uv[id*2+1]-.5:axis===2?p[1]:p[2];
+      const p=local[k],id=ids[k],w=points[k];let x=piece.uv?piece.uv[k][0]-.5:uv?uv[id*2]-.5:axis===0?p[1]:p[0],y=piece.uv?piece.uv[k][1]-.5:uv?uv[id*2+1]-.5:axis===2?p[1]:p[2];
+      if(f.texgen===2&&!av&&!proxy){const n=normals?[normals[id*3],normals[id*3+1],normals[id*3+2]]:localNormal;const u=planarUV(p,n,scale);x=u[0]-.5;y=u[1]-.5;}
       let lit=shade;
       if(normals&&!f.fullbright){const q=rotate(t.rot,[normals[id*3]/scale[0],normals[id*3+1]/scale[1],normals[id*3+2]/scale[2]]);lit=.64+.36*Math.abs((q[0]*.37+q[2]*.83-q[1]*.41)/(Math.hypot(...q)||1));}
       arr.push(w[0],w[1],w[2],lr*lit,lg*lit,lb*lit,opacity,(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov));

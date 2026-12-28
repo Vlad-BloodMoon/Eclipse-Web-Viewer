@@ -245,8 +245,9 @@ impl Profile {
                         _ => self.add_hole(params, true, 4.0, -0.375, hollow, 1.0, split),
                     }
                 }
-                if path_open && let Some(f) = self.faces.first_mut() {
-                    f.count = self.total;
+                // Eclipse: equivalent nested condition for Rust edition 2021.
+                if path_open {
+                    if let Some(f) = self.faces.first_mut() { f.count = self.total; }
                 }
             }
             LL_PCODE_PROFILE_ISOTRI | LL_PCODE_PROFILE_RIGHTTRI | LL_PCODE_PROFILE_EQUALTRI => {
