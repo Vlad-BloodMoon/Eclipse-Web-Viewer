@@ -2,12 +2,12 @@
 import argparse, base64, collections, hashlib, http.server, ipaddress, json, math
 import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client
 import lludp as udp
-from assets import Assets,AssetError,AssetBusy,CONCURRENT_ASSETS,origin as cap_origin
+from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,origin as cap_origin
 
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-7'
+VERSION='world-alpha-8'
 
 class GatewayError(Exception): pass
 
@@ -268,6 +268,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             try:
                 _,_,_,kind,ident=self.path.split('/')
                 data=session.assets.get(kind,ident)
+            except AssetTimeout: self.reply(504,{'error':'Grid asset deadline exceeded.'})
             except AssetBusy: self.reply(503,{'error':'Asset loader busy; retry.'})
             except urllib.error.HTTPError as exc: self.reply(404 if exc.code in (404,410) else 502,{'error':'Grid asset fetch failed.'})
             except (ValueError,AssetError): self.reply(422,{'error':'Asset unavailable or rejected.'})

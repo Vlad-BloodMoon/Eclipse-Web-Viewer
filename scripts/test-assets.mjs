@@ -57,3 +57,17 @@ replacement.beginFrame();replacement.request('texture',ids[0],0);replacement.end
 replacement.beginFrame();replacement.request('texture',ids[1],0);replacement.endFrame();
 assert(!replacement.pending.has('texture'+ids[0]));assert(replacement.pending.has('texture'+ids[1]));replacement.stop();
 console.log('Obsolete queued resources removed when the camera changes');
+
+import {sculptMesh} from '../web/sculpt.mjs';
+
+const pixels=new Uint8ClampedArray(8*8*4);
+for(let y=0;y<8;y++)for(let x=0;x<8;x++){const i=(y*8+x)*4;pixels.set([x*36,y*36,128,255],i);}
+const image={width:8,height:8,pixels},plane=sculptMesh(image,3,8),sphere=sculptMesh(image,1,8);
+assert.equal(plane.triangles,128);assert.equal(plane.faces[0].positions[0],-.5);
+assert.deepEqual([...sphere.faces[0].positions.slice(0,3)],[...sphere.faces[0].positions.slice(8*3,9*3)]);
+const sc=new ObjectStore();sc.items.set(1,{id:1,pcode:9,state:0,scale:[2,2,2],pos:[100,100,25],rot:[0,0,0,1],parent:0,sculpt:true,sculptId:'map',sculptType:3,faces});
+const rendered=buildTexturedObjects(sc,256,256,{sculpts:new Map([['map',image]]),position:[99,100,25]});
+assert.equal(rendered.sculptCount,1);assert.equal(rendered.proxies,0);assert(rendered.triangles>0);
+const ordinary=new ObjectStore();ordinary.items.set(1,{id:1,pcode:9,state:0,scale:[2,2,2],pos:[100,100,25],rot:[0,0,0,1],parent:0,sculpt:false,form:{path:16,profile:1,begin:2000,end:3000,args:[150,100,20,0,25,0,0,0,0,0,0],profileBegin:0,profileEnd:0,hollow:0},faces});
+const complex=buildTexturedObjects(ordinary,256,256);assert.equal(complex.primCount,1);assert.equal(complex.proxies,0);assert(complex.batches.every(b=>b.vertices.every(Number.isFinite)));
+console.log('Real RGB sculpt map stitching and deformed straight prim fixtures passed');

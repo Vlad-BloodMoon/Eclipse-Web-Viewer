@@ -55,8 +55,8 @@ async function start() {
       }
     }
     for(const b of old.values())b.buffer?.destroy();batches=next;
-    document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+result.proxies+' bounds';
-    document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+' meshes · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped · '+(result.culled??0)+' outside draw distance · unsupported: '+(result.meshWaiting??0)+' mesh pending, '+(result.meshUnavailable??0)+' mesh unavailable, '+(result.sculptBounds??0)+' sculpt, '+(result.shapeBounds??0)+' complex prim'+(result.errors?' · '+result.errors+' decode errors':'');
+    document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+(result.sculptCount??0)+' sculpties · '+result.proxies+' bounds';
+    document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+' meshes · '+(result.sculptCount??0)+' sculpties · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped · '+(result.culled??0)+' outside draw distance · unsupported: '+(result.meshWaiting??0)+' mesh pending, '+(result.meshUnavailable??0)+' mesh unavailable, '+(result.sculptBounds??0)+' sculpt, '+(result.shapeBounds??0)+' complex prim'+(result.errors?' · '+result.errors+' decode errors':'');
     invalidate();
   }
   function setWater(w,h,y){waterBuffer?.destroy();waterBuffer=null;waterCount=0;if(!Number.isFinite(y))return;const a=(w-1)/2,b=(h-1)/2,c=[.12,.43,.58],p=[[-a,y,-b],[a,y,-b],[a,y,b],[-a,y,b]];waterBuffer=makeBuffer(new Float32Array([0,1,2,0,2,3].flatMap(i=>[...p[i],...c])));waterCount=6;invalidate();}

@@ -1,3 +1,4 @@
+import {sculptMesh} from './sculpt.mjs';
 // LLUDP layout reference: public Aurora crates/aurora-net/src/objects.rs and
 // message_template.msg; independent JS implementation for Eclipse.
 // Geometry below is deliberately limited to basic prims. Mesh/sculpt assets
@@ -29,7 +30,13 @@ export function textureFaces(data){
 }
 const bytesEqual=(a,b)=>a===b||!!a&&!!b&&a.length===b.length&&a.every((v,i)=>v===b[i]);
 function color(data){try{const r=new Reader(data);r.take(16);let b;while((b=r.u8())!==0){while(b&128)b=r.u8();r.take(16);}return Array.from(r.take(4),v=>(255-v)/255);}catch{return [.8,.8,.8,1];}}
-function extra(data){if(!data.length)return {sculpt:false,meshId:null};try{const r=new Reader(data);let sculpt=false,meshId=null;for(let n=r.u8();n;n--){const k=r.u16(),b=r.bin(4);if(k===0x30||k===0x60){sculpt=true;if(b.length>=17&&(b[16]&7)===5)meshId=hex(b.subarray(0,16));}}return {sculpt,meshId};}catch{return {sculpt:true,meshId:null};}}
+function extra(data){
+ if(!data.length)return {sculpt:false,meshId:null,sculptId:null,sculptType:0};
+ try{const r=new Reader(data);let sculpt=false,meshId=null,sculptId=null,sculptType=0;
+ for(let n=r.u8();n;n--){const k=r.u16(),b=r.bin(4);if((k===0x30||k===0x60)&&b.length>=17){sculpt=true;sculptType=b[16];if((sculptType&7)===5)meshId=hex(b.subarray(0,16));else if((sculptType&7)>=1&&(sculptType&7)<=4)sculptId=hex(b.subarray(0,16));}}
+ return {sculpt,meshId,sculptId,sculptType};
+ }catch{return {sculpt:true,meshId:null,sculptId:null,sculptType:0};}
+}
 function shape(r,compressed){const path=r.u8(),profile=compressed?null:r.u8(),begin=r.u16(),end=r.u16(),args=Array.from(r.take(11)),p=compressed?r.u8():profile;return {path,profile:p,begin,end,args,profileBegin:r.u16(),profileEnd:r.u16(),hollow:r.u16()};}
 const hex=bytes=>Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
 function full(r){const id=r.u32(),state=r.u8(),uuid=hex(r.take(16));r.take(4);const pcode=r.u8();r.take(2);const scale=r.vec(),motion=new Reader(r.bin(1));let pos,rot;const size=motion.b.length;
@@ -46,7 +53,7 @@ function compressed(data){const r=new Reader(data),uuid=hex(r.take(16));const id
   return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),te,...params};
 }
 function terse(data){const r=new Reader(data),id=r.u32();r.u8();if(r.u8())r.take(16);const pos=r.vec();r.take(12);const rot=normalize(Array.from({length:4},()=>r.u16()/65535*2-1));return {id,pos,rot};}
-const sameObject=(a,b)=>a&&a.uuid===b.uuid&&a.state===b.state&&a.pcode===b.pcode&&a.parent===b.parent&&a.sculpt===b.sculpt&&a.meshId===b.meshId&&a.scale.every((v,i)=>v===b.scale[i])&&a.pos.every((v,i)=>Math.abs(v-b.pos[i])<.001)&&a.rot.every((v,i)=>Math.abs(v-b.rot[i])<.0001)&&JSON.stringify(a.form)===JSON.stringify(b.form)&&bytesEqual(a.te,b.te);
+const sameObject=(a,b)=>a&&a.uuid===b.uuid&&a.state===b.state&&a.pcode===b.pcode&&a.parent===b.parent&&a.sculpt===b.sculpt&&a.meshId===b.meshId&&a.sculptId===b.sculptId&&a.sculptType===b.sculptType&&a.scale.every((v,i)=>v===b.scale[i])&&a.pos.every((v,i)=>Math.abs(v-b.pos[i])<.001)&&a.rot.every((v,i)=>Math.abs(v-b.rot[i])<.0001)&&JSON.stringify(a.form)===JSON.stringify(b.form)&&bytesEqual(a.te,b.te);
 const valid=v=>v?.every(n=>Number.isFinite(n)&&Math.abs(n)<100000);
 export class ObjectStore {
   constructor(){this.items=new Map();this.errors=0;this.limit=15000;}
@@ -68,9 +75,34 @@ function world(o,items,depth=0){if(depth>12)return null;if(!o.parent)return {pos
 function prism(n){const points=Array.from({length:n},(_,i)=>{const a=2*Math.PI*i/n+(n===4?Math.PI/4:0),r=n===4?Math.SQRT1_2:.5;return [r*Math.cos(a),r*Math.sin(a)];});const out=[];for(let i=0;i<n;i++){const a=points[i],b=points[(i+1)%n],l=[...a,-.5],m=[...b,-.5],u=[...a,.5],v=[...b,.5];out.push(l,m,v,l,v,u,[0,0,-.5],m,l,[0,0,.5],u,v);}return out;}
 function sphere(){const out=[],p=(i,j)=>{const a=Math.PI*i/10,b=2*Math.PI*j/16;return [.5*Math.sin(a)*Math.cos(b),.5*Math.sin(a)*Math.sin(b),.5*Math.cos(a)];};for(let i=0;i<10;i++)for(let j=0;j<16;j++)out.push(p(i,j),p(i+1,j),p(i+1,j+1),p(i,j),p(i+1,j+1),p(i,j+1));return out;}
 const box=prism(4),cyl=prism(16),tri=prism(3),ball=sphere();
-function geometry(o){const s=o.form;if(o.sculpt||s.begin||s.end||s.profileBegin||s.profileEnd||s.hollow||s.args.slice(2).some(Boolean))return null;
- const profile=s.profile&15;if(s.path===16&&s.args[0]===100&&s.args[1]===100)return profile===1?box:profile===0?cyl:profile===3?tri:null;
- if(s.path===32&&profile===5)return ball;return null;}
+const linearCache=new Map();
+function linearGeometry(s){
+ const key=JSON.stringify(s);if(linearCache.has(key))return linearCache.get(key);
+ if(s.profileBegin||s.profileEnd||s.hollow)return null;
+ const profile=s.profile&15,n=profile===1?4:profile===0?16:[2,3,4].includes(profile)?3:0;if(!n)return null;
+ const scalar=x=>(x>127?x-256:x)*.01,[sx,sy,ex,ey,tw,tw0]=s.args;
+ const start=s.begin/50000,end=1-s.end/50000;if(end<=start)return null;
+ const angle0=scalar(tw0)*Math.PI,angle1=scalar(tw)*Math.PI,steps=Math.min(8,Math.max(1,Math.ceil(Math.abs(angle1-angle0)*2)));
+ const scale=(packed,t)=>{const a=(200-packed)*.01;return a<1?1+(a-1)*t:2-a+(a-1)*t;};
+ const ring=(t,i)=>{const a=2*Math.PI*i/n+(n===4?Math.PI/4:0),r=n===4?Math.SQRT1_2:.5,x=r*Math.cos(a)*scale(sx,t),y=r*Math.sin(a)*scale(sy,t),rot=angle0+(angle1-angle0)*t;return [x*Math.cos(rot)-y*Math.sin(rot)+scalar(ex)*t,x*Math.sin(rot)+y*Math.cos(rot)+scalar(ey)*t,t-.5];};
+ const center=t=>[scalar(ex)*t,scalar(ey)*t,t-.5],g=[],faces=[];
+ const triangle=(a,b,c,face)=>{g.push(a,b,c);faces.push(face);};
+ for(let i=0;i<n;i++){
+   for(let j=0;j<steps;j++){const t=start+(end-start)*j/steps,u=start+(end-start)*(j+1)/steps,a=ring(t,i),b=ring(t,i+1),c=ring(u,i),d=ring(u,i+1),f=n===16?1:i+1;triangle(a,b,d,f);triangle(a,d,c,f);}
+   triangle(center(start),ring(start,i+1),ring(start,i),n===16?2:n+1);
+   triangle(center(end),ring(end,i),ring(end,i+1),0);
+ }
+ g.faceIndices=faces;if(linearCache.size>=512)linearCache.delete(linearCache.keys().next().value);linearCache.set(key,g);return g;
+}
+function geometry(o){const s=o.form;if(o.sculpt||!s)return null;
+ const profile=s.profile&15;
+ if(!s.begin&&!s.end&&!s.profileBegin&&!s.profileEnd&&!s.hollow&&!s.args.slice(2).some(Boolean)){
+   if(s.path===16&&s.args[0]===100&&s.args[1]===100)return profile===1?box:profile===0?cyl:profile===3?tri:null;
+   if(s.path===32&&profile===5)return ball;
+ }
+ if((s.path&240)===16)return linearGeometry(s);
+ return null;
+}
 export function mapEntities(store){const out=[];for(const o of store.items.values()){if(o.pcode!==9&&o.pcode!==47||o.state&&o.pcode===9)continue;const t=world(o,store.items);if(t)out.push({id:o.id,uuid:o.uuid,pos:t.pos,pcode:o.pcode,sculpt:o.sculpt});}return out;}
 export function buildObjects(store,width,height,{bounds=true,markers=true,agent=null,limit=180000}={}){
  const out=[];let rendered=0,proxies=0,avatars=0,skipped=0;
@@ -88,8 +120,8 @@ export function buildObjects(store,width,height,{bounds=true,markers=true,agent=
 
 // Render batches grouped by actual face texture; mesh LODs are decoded by
 // assets.mjs. Unsupported parametric shapes keep the explicit bounds option.
-export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,limit=240000}={}){
- const groups=new Map();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0;
+export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),limit=240000}={}){
+ const groups=new Map();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0;
  const order=[];
  for(const o of store.items.values()){
    const t=world(o,store.items);if(!t)continue;
@@ -107,9 +139,19 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  }
  if(position||view)order.sort((a,b)=>a.priority-b.priority);
  const white={id:'',color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0,fullbright:false};
- for(const {o,t,priority} of order){
+ for(const {o,t,priority,distance} of order){
   const av=o.pcode===47;if(av){avatars++;if(!markers)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
   let loaded=o.meshId?meshes.get(o.meshId):null;
+  if(o.sculptId){
+   const image=sculpts.get(o.sculptId);
+   if(!sculpts.has(o.sculptId))request('sculpt',o.sculptId,priority-10);
+   if(image){
+    const angular=Math.max(...o.scale)/Math.max(1,distance),detail=angular>.5?32:angular>.15?16:8,key=o.sculptId+':'+o.sculptType+':'+detail;
+    if(!sculptGeometry.has(key)){try{if(sculptGeometry.size>=1024)sculptGeometry.delete(sculptGeometry.keys().next().value);sculptGeometry.set(key,sculptMesh(image,o.sculptType,detail));}catch{sculptGeometry.set(key,null);}}
+    loaded=sculptGeometry.get(key);
+   }
+   for(const id of new Set((o.faces??[]).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);
+  }
   if(o.meshId&&!meshes.has(o.meshId)){request('mesh',o.meshId,priority-5);for(const id of new Set((o.faces??[]).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);}
   let geom=av?ball:geometry(o),proxy=false;
   if(!loaded&&!geom){if(o.meshId){if(meshes.has(o.meshId))meshUnavailable++;else meshWaiting++;}else if(o.sculpt)sculptBounds++;else shapeBounds++;if(!bounds){skipped++;continue;}if(o.faces?.length&&o.faces.every(f=>f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')){skipped++;continue;}geom=box;proxy=true;}
@@ -119,7 +161,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    // Default box/cylinder cap-and-side numbering, approximated projected UVs.
    const n=geom===box?4:geom===cyl?16:geom===tri?3:0;
    for(let i=0;i<geom.length;i+=3){let face=0;
-     if(n){const k=Math.floor(i/12),part=i%12;face=part===6?(geom===cyl?2:n+1):part===9?0:geom===cyl?1:k+1;}
+     if(geom.faceIndices)face=geom.faceIndices[i/3];else if(n){const k=Math.floor(i/12),part=i%12;face=part===6?(geom===cyl?2:n+1):part===9?0:geom===cyl?1:k+1;}
      pieces.push({face,verts:geom.slice(i,i+3)});
    }
   }
@@ -149,9 +191,9 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     triangles++;drawn=true;
    }
   }
-  if(drawn){rendered++;if(proxy)proxies++;else if(loaded)meshCount++;else if(!av)primCount++;}
+  if(drawn){rendered++;if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else meshCount++;}else if(!av)primCount++;}
  }
- return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,errors:store.errors};
+ return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,errors:store.errors};
 }
 
 

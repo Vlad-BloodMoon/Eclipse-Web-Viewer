@@ -4,7 +4,7 @@ OpenSimulator's seed capability is required before recent simulators send
 initial scene data. Only the login-returned seed and the named asset
 capabilities it returns may be contacted. No arbitrary URL proxy.
 """
-import collections, hashlib, io, os, pathlib, re, threading, time, urllib.parse, urllib.request, uuid, xml.etree.ElementTree as ET
+import collections, hashlib, http.client, io, os, pathlib, re, socket, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xml.etree.ElementTree as ET
 
 MAX_ASSET=16*1024*1024
 MAX_CAPS=256*1024
@@ -14,6 +14,7 @@ DISK_FILES=4096
 CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset')
 class AssetError(Exception): pass
 class AssetBusy(AssetError): pass
+class AssetTimeout(AssetError): pass
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 
@@ -48,9 +49,42 @@ def read_limited(response,limit):
     while True:
         if time.monotonic()>end: raise AssetError('Asset transfer timed out.')
         chunk=response.read(min(65536,limit+1-len(out)))
-        if not chunk: return bytes(out)
+        if not chunk:
+            if length is not None and len(out)!=int(length): raise AssetError('Truncated asset response.')
+            return bytes(out)
         out.extend(chunk)
         if len(out)>limit: raise AssetError('Asset exceeds size limit.')
+
+def bounded_asset_get(config,target,deadline=12):
+    """No redirects, no proxy, and an actual deadline even for slow headers
+    or a response that trickles bytes without ever hitting a socket timeout.
+    """
+    u=urllib.parse.urlsplit(checked_url(config,target))
+    proto,host,port=origin(target)
+    conn=(http.client.HTTPSConnection if proto=='https' else http.client.HTTPConnection)(host,port,timeout=7)
+    timer=None;expired=threading.Event()
+    try:
+        conn.connect()
+        sock=conn.sock
+        def expire():
+            expired.set()
+            try: sock.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+        timer=threading.Timer(deadline,expire);timer.daemon=True;timer.start()
+        path=urllib.parse.urlunsplit(('', '',u.path or '/',u.query,''))
+        conn.request('GET',path,headers={'Accept-Encoding':'identity','Connection':'close'})
+        with conn.getresponse() as response:
+            if response.status not in (200,206):
+                raise urllib.error.HTTPError(target,response.status,'Asset HTTP status',None,None)
+            data=read_limited(response,MAX_ASSET)
+        if expired.is_set(): raise AssetTimeout('Asset deadline exceeded.')
+        return data
+    except (AssetError,TimeoutError,ConnectionError,http.client.HTTPException) as exc:
+        if expired.is_set() or isinstance(exc,TimeoutError): raise AssetTimeout('Asset deadline exceeded.') from None
+        raise
+    finally:
+        if timer: timer.cancel()
+        conn.close()
 
 def parse_caps(data):
     if len(data)>MAX_CAPS or b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
@@ -175,11 +209,9 @@ class Assets:
             query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
             query.append(('texture_id' if kind=='texture' else 'mesh_id',str(ident)))
             target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
-            req=urllib.request.Request(checked_url(self.config,target),headers={'Accept-Encoding':'identity'})
             with self.lock: self.attempts+=1
             start=time.monotonic()
-            with self.opener.open(req,timeout=10) as response:
-                raw=read_limited(response,MAX_ASSET)
+            raw=bounded_asset_get(self.config,target)
             transferred=time.monotonic()
             data=texture_png(raw) if kind=='texture' else raw
             decoded=time.monotonic()
