@@ -1,13 +1,13 @@
 """Eclipse Gateway: single local test session; does not expose a public relay."""
 import argparse, base64, collections, hashlib, http.server, ipaddress, json, math
-import pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client
+import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client
 import lludp as udp
-from assets import Assets,AssetError,origin as cap_origin
+from assets import Assets,AssetError,AssetBusy,CONCURRENT_ASSETS,origin as cap_origin
 
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-4'
+VERSION='world-alpha-5'
 
 class GatewayError(Exception): pass
 
@@ -64,7 +64,7 @@ def authenticate(config, data):
     except Exception: raise GatewayError('Grid returned missing or invalid circuit information.') from None
     if ip not in config.sim_ips or not any(lo<=port<=hi for lo,hi in config.port_ranges):
         raise GatewayError('Grid returned a simulator outside the configured IP/port allowlist. No UDP connection was made.')
-    return (ip,port), agent,session,code,width,height,Assets(config,result.get('seed_capability',''))
+    return (ip,port), agent,session,code,width,height,Assets(config,result.get('seed_capability',''),agent)
 
 class Session:
     def __init__(self, info):
@@ -253,11 +253,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if not self.trusted(): self.reply(403,{'error':'Local gateway only.'}); return
         if self.path=='/api/config':
-            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure}); return
+            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':CONCURRENT_ASSETS}); return
         if self.path=='/api/events':
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
-            self.reply(200,session.poll()); return
+            data=session.poll(); data["diskCacheHits"]=session.assets.disk_hits; self.reply(200,data); return
         if self.path.startswith('/api/asset/'):
             session=self.authorized()
             if not session or session.closed: self.reply(401,{'error':'No session.'}); return
@@ -265,6 +265,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 _,_,_,kind,ident=self.path.split('/')
                 data=session.assets.get(kind,ident)
                 self.send_response(200); self.send_header('Content-Type','image/png' if kind=='texture' else 'application/octet-stream'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+            except AssetBusy: self.reply(503,{'error':'Asset loader busy; retry.'})
+            except urllib.error.HTTPError as exc: self.reply(404 if exc.code in (404,410) else 502,{'error':'Grid asset fetch failed.'})
             except (ValueError,AssetError): self.reply(422,{'error':'Asset unavailable or rejected.'})
             except Exception: self.reply(502,{'error':'Asset fetch failed.'})
             return
@@ -326,9 +328,11 @@ def parse_config(argv=None):
     parser.add_argument('--port-range',action='append',default=None,help='Allowed UDP range; default 8000-8100 and 9000-9100')
     parser.add_argument('--allow-http',action='store_true',help='Allow insecure HTTP login only for testing')
     parser.add_argument('--caps-origin',action='append',default=[],help='Additional trusted HTTP(S) capability origin, e.g. https://assets.example.org')
+    parser.add_argument('--no-asset-cache',action='store_true',help='Disable persistent local asset cache')
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--web-dir',type=pathlib.Path,default=None)
     config=parser.parse_args(argv)
+    config.asset_cache=None if config.no_asset_cache else pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home()/".cache")/"EclipseWebViewer"/"assets-v1"
     try:
         uri=urllib.parse.urlsplit(config.login_uri)
         if uri.scheme not in ('https','http') or not uri.hostname or uri.username or uri.password or uri.query or uri.fragment: raise ValueError()
@@ -363,3 +367,4 @@ def main():
         server.server_close()
 
 if __name__=='__main__': main()
+

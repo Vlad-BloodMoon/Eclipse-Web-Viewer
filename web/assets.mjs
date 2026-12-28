@@ -53,28 +53,43 @@ export async function decodeMesh(bytes){
 }
 
 export class AssetLoader {
- constructor(auth,onChange,onTexture){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.meshBytes=0;this.meshes=new Map();this.textures=new Map();this.queue=[];this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();}
- request(kind,id){
+ constructor(auth,onChange,onTexture,concurrency=4){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.meshes=new Map();this.textures=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;}
+ request(kind,id,priority=0){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
    const map=kind==='mesh'?this.meshes:this.textures,key=kind+id;
-   if(map.has(id)||this.pending.has(key)||this.queue.length>=768||map.size+this.pending.size>=1024)return;
-   this.pending.add(key);this.queue.push({kind,id,key});this.pump();
+   if(map.has(id))return;
+   const queued=this.queue.get(key);
+   if(queued){queued.priority=Math.min(queued.priority,priority);return;}
+   if(this.pending.has(key)||this.pending.size>=2048||map.size+this.pending.size>=3072)return;
+   this.pending.add(key);this.queue.set(key,{kind,id,key,priority});
+   this.schedule();
  }
- async pump(){
-   while(!this.closed&&this.active<3&&this.queue.length){
-     const {kind,id,key}=this.queue.shift();this.active++;
-     this.fetch(kind,id).catch(()=>{if(!this.closed){(kind==='mesh'?this.meshes:this.textures).set(id,null);this.failures++;}}).finally(()=>{this.active--;this.pending.delete(key);if(!this.closed){this.onChange();setTimeout(()=>this.pump(),120);}});
+ schedule(){if(this.scheduled||this.closed)return;this.scheduled=true;queueMicrotask(()=>{this.scheduled=false;this.pump();});}
+ pump(){
+   while(!this.closed&&this.active<this.concurrency&&this.queue.size){
+     let next;for(const item of this.queue.values())if(!next||item.priority<next.priority)next=item;
+     const {kind,id,key}=next;this.queue.delete(key);this.active++;
+     this.fetch(kind,id).catch(()=>{if(!this.closed){(kind==='mesh'?this.meshes:this.textures).set(id,null);this.failures++;}}).finally(()=>{
+       this.active--;this.pending.delete(key);
+       if(!this.closed){this.onChange(kind);this.schedule();}
+     });
    }
  }
  async fetch(kind,id){
-   const response=await fetch('./api/asset/'+kind+'/'+id,{headers:this.auth,cache:'no-store',signal:this.abort.signal});
+   let response;
+   for(let attempt=0;attempt<2;attempt++){
+     response=await fetch('./api/asset/'+kind+'/'+id,{headers:this.auth,cache:'no-store',signal:this.abort.signal});
+     if(![502,503,504].includes(response.status)||attempt)break;
+     await response.body?.cancel();await new Promise(resolve=>setTimeout(resolve,750));
+     if(this.closed)return;
+   }
    if(!response.ok)throw Error('Asset fetch failed');
    if(kind==='mesh'){
      const data=await decodeMesh(new Uint8Array(await response.arrayBuffer()));if(!this.closed){const bytes=data.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+f.uv.byteLength+f.indices.byteLength:0),0);if(this.meshBytes+bytes>128*1024*1024)throw Error('Local mesh budget reached');this.meshBytes+=bytes;this.meshes.set(id,data);}
    }else{
      const bitmap=await createImageBitmap(await response.blob());
-     try{if(!this.closed){this.onTexture(id,bitmap);this.textures.set(id,true);}}finally{bitmap.close();}
+     try{if(!this.closed){await this.onTexture(id,bitmap);if(!this.closed)this.textures.set(id,true);}}finally{bitmap.close();}
    }
  }
- stop(){this.closed=true;this.abort.abort();this.queue.length=0;this.meshes.clear();this.textures.clear();}
+ stop(){this.closed=true;this.abort.abort();this.queue.clear();this.pending.clear();this.meshes.clear();this.textures.clear();}
 }

@@ -3,7 +3,7 @@ from xmlrpc.server import SimpleXMLRPCServer
 import lludp as udp
 import gateway
 from PIL import Image
-from assets import parse_caps, checked_url, AssetError
+from assets import parse_caps, checked_url, AssetError, DiskCache, Assets
 
 def patch_fixture():
     bits=[]
@@ -19,6 +19,19 @@ def patch_fixture():
     return bytes(data)
 
 class Tests(unittest.TestCase):
+    def test_local_asset_cache(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            a=DiskCache(folder,'grid-a|avatar-a')
+            b=DiskCache(folder,'grid-a|avatar-b')
+            ident=uuid.uuid4().hex; other=uuid.uuid4().hex
+            a.put('mesh',ident,b'12345')
+            self.assertEqual(DiskCache(folder,'grid-a|avatar-a').get('mesh',ident),b'12345')
+            self.assertIsNone(b.get('mesh',ident))
+            with patch('assets.DISK_LIMIT',6):
+                a.put('texture',other,b'67890')
+                self.assertEqual(a.get('texture',other),b'67890')
+                self.assertIsNone(a.get('mesh',ident))
     def test_packet_roundtrip_and_bounds(self):
         packet=udp.frame(udp.HANDSHAKE,b'\0'*1024,44,True,True)
         flags,seq,msg,body,acks=udp.parse(packet)
@@ -126,9 +139,9 @@ class Tests(unittest.TestCase):
             return dict(login='true',sim_ip='127.0.0.1',sim_port=simport,agent_id=str(agent),session_id=str(session),circuit_code=123,region_size_x=512,region_size_y=256,seed_capability=caporigin+'/seed')
         login.register_function(handle,'login_to_simulator')
         lt=threading.Thread(target=login.serve_forever,daemon=True);lt.start()
-        config=gateway.parse_config(['--login-uri','http://127.0.0.1:'+str(login.server_address[1])+'/', '--sim-ip','127.0.0.1','--port-range',f'{simport}-{simport}','--caps-origin',caporigin,'--port','0'])
+        config=gateway.parse_config(['--no-asset-cache','--login-uri','http://127.0.0.1:'+str(login.server_address[1])+'/', '--sim-ip','127.0.0.1','--port-range',f'{simport}-{simport}','--caps-origin',caporigin,'--port','0'])
         with tempfile.TemporaryDirectory() as temp:
-            path=pathlib.Path(temp);(path/'index.html').write_text('test')
+            path=pathlib.Path(temp);(path/'index.html').write_text('test');config.asset_cache=path/'test-cache'
             server=gateway.Gateway(config,path)
             gt=threading.Thread(target=server.serve_forever,daemon=True);gt.start()
             def call(method,path,body=None,token=None,origin=None):
@@ -162,6 +175,8 @@ class Tests(unittest.TestCase):
                 self.assertTrue(server.session.assets.ready)
                 self.assertEqual(Image.open(io.BytesIO(asset('texture'))).getpixel((0,0)),(220,190,130,255))
                 self.assertEqual(asset('mesh'),b'mesh fixture')
+                next_assets=Assets(config,caporigin+'/seed',agent);next_assets.negotiate()
+                self.assertEqual(next_assets.get('mesh',asset_id.hex),b'mesh fixture');self.assertEqual(next_assets.disk_hits,1)
                 with self.assertRaises(AssetError): checked_url(config,'http://169.254.169.254/seed')
                 with self.assertRaises(AssetError): parse_caps(b'<!DOCTYPE llsd><llsd/>')
                 self.assertEqual(call('POST','/api/controls',{'flags':64,'serial':0,'heading':0},token=token)[0],400)
@@ -188,3 +203,4 @@ class Tests(unittest.TestCase):
                 thread.join(timeout=1);sim.close();login.shutdown();login.server_close();caps.shutdown();caps.server_close()
 
 if __name__=='__main__': unittest.main()
+

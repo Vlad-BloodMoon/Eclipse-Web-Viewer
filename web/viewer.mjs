@@ -24,7 +24,22 @@ async function start() {
   const core = instance.exports;
   let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0;
   function clearAssets(){for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;terrainConfig=null;terrainBinding=null;}
-  function setTexture(id,bitmap){if(textures.has(id))return;const bytes=bitmap.width*bitmap.height*4;if(textureBytes+bytes>256*1024*1024||textures.size>=512)throw Error('Local GPU texture budget reached');const texture=device.createTexture({size:[bitmap.width,bitmap.height],format:'rgba8unorm-srgb',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});device.queue.copyExternalImageToTexture({source:bitmap},{texture},[bitmap.width,bitmap.height]);textures.set(id,{texture,view:texture.createView()});textureBytes+=bytes;terrainBinding=null;invalidate();}
+  function setTexture(id,bitmap){
+    if(textures.has(id))return;
+    if(textures.size>=1024)throw Error('Local GPU texture count limit reached');
+    const budget=256*1024*1024;let w=bitmap.width,h=bitmap.height,source=bitmap;
+    // Keep room for the rest of the scene; reduce late-arriving texture
+    // resolution only when the local GPU memory budget is under pressure.
+    const available=budget-textureBytes, perTexture=Math.max(64*1024,Math.min(4*1024*1024,available/Math.max(1,512-textures.size)));
+    if(textureBytes>128*1024*1024&&w*h*4>perTexture){
+      const scale=Math.min(1,Math.sqrt(perTexture/(w*h*4)));w=Math.max(1,Math.floor(w*scale));h=Math.max(1,Math.floor(h*scale));
+      const canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0,w,h);source=canvas;
+    }
+    const bytes=w*h*4;if(bytes>available)throw Error('Local GPU texture budget reached');
+    const texture=device.createTexture({size:[w,h],format:'rgba8unorm-srgb',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
+    device.queue.copyExternalImageToTexture({source},{texture},[w,h]);textures.set(id,{texture,view:texture.createView()});textureBytes+=bytes;
+    if(terrainConfig?.textures.includes(id))terrainBinding=null;invalidate();
+  }
   function setTerrainTextures(config,w,h){terrainConfig=config?{...config,w,h}:null;terrainBinding=null;invalidate();}
   const makeBuffer=(vertices)=>{if(!vertices.length)return null;const b=device.createBuffer({size:vertices.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});device.queue.writeBuffer(b,0,vertices);return b;};
   function uploadObjects(result){for(const b of batches)b.buffer?.destroy();batches=result.batches.map(b=>({id:b.id,buffer:makeBuffer(b.vertices),count:b.vertices.length/9}));document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+result.proxies+' bounds';document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+' meshes · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped'+(result.errors?' · '+result.errors+' decode errors':'');invalidate();}
@@ -177,3 +192,4 @@ async function start() {
   activateLive(core,{uploadScene,uploadObjects,setWater,setTexture,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});
+

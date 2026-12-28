@@ -4,12 +4,16 @@ OpenSimulator's seed capability is required before recent simulators send
 initial scene data. Only the login-returned seed and the named asset
 capabilities it returns may be contacted. No arbitrary URL proxy.
 """
-import collections, io, ipaddress, threading, time, urllib.parse, urllib.request, uuid, xml.etree.ElementTree as ET
+import collections, hashlib, io, os, pathlib, re, threading, time, urllib.parse, urllib.request, uuid, xml.etree.ElementTree as ET
 
 MAX_ASSET=16*1024*1024
 MAX_CAPS=256*1024
+CONCURRENT_ASSETS=4
+DISK_LIMIT=512*1024*1024
+DISK_FILES=4096
 CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset')
 class AssetError(Exception): pass
+class AssetBusy(AssetError): pass
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 
@@ -68,13 +72,70 @@ def texture_png(data):
             raise AssetError('Texture exceeds pixel limit.')
         image.thumbnail((1024,1024),Image.Resampling.LANCZOS)
         rgba=image.convert('RGBA')
-        out=io.BytesIO(); rgba.save(out,format='PNG',compress_level=3)
+        out=io.BytesIO(); rgba.save(out,format='PNG',compress_level=1)
         return out.getvalue()
 
+class DiskCache:
+    """Bounded local cache of immutable assets, isolated by grid and avatar.
+    No credentials, capability URLs or session tokens are stored.
+    """
+    def __init__(self,root,scope):
+        self.root=pathlib.Path(root); self.scope=hashlib.sha256(scope.encode()).hexdigest()
+        self.lock=threading.Lock(); self.index=None; self.total=0
+    def path(self,kind,ident):
+        return self.root/(self.scope+'-'+kind+'-'+ident+'.bin')
+    def load_index(self):
+        if self.index is not None: return
+        self.root.mkdir(parents=True,exist_ok=True,mode=0o700)
+        files=[]
+        for entry in self.root.iterdir():
+            if re.fullmatch(r'[0-9a-f]{64}-(texture|mesh)-[0-9a-f]{32}\.bin',entry.name):
+                try:
+                    st=entry.stat(); files.append((st.st_mtime_ns,entry,st.st_size))
+                except OSError: pass
+        self.index=collections.OrderedDict((entry,size) for _,entry,size in sorted(files))
+        self.total=sum(self.index.values()); self.trim()
+    def remember(self,path,size):
+        self.total-=self.index.pop(path,0)
+        self.index[path]=size; self.total+=size
+    def trim(self):
+        # Only the initial opening scans the directory. All later updates use
+        # the in-memory LRU index; a disk error never blocks asset delivery.
+        for path in list(self.index):
+            if self.total<=DISK_LIMIT and len(self.index)<=DISK_FILES: break
+            try: path.unlink(missing_ok=True)
+            except OSError: continue
+            self.total-=self.index.pop(path)
+    def get(self,kind,ident):
+        try:
+            path=self.path(kind,ident)
+            with self.lock:
+                self.load_index()
+                with path.open('rb') as f: data=f.read(MAX_ASSET+1)
+                if not data or len(data)>MAX_ASSET: return None
+                os.utime(path,None);self.remember(path,len(data))
+                return data
+        except OSError: return None
+    def put(self,kind,ident,data):
+        if not data or len(data)>MAX_ASSET: return
+        try:
+            with self.lock:
+                self.load_index()
+                path=self.path(kind,ident)
+                temp=path.with_suffix('.'+uuid.uuid4().hex+'.tmp')
+                try:
+                    with temp.open('xb') as f: f.write(data)
+                    os.replace(temp,path)
+                finally: temp.unlink(missing_ok=True)
+                self.remember(path,len(data)); self.trim()
+        except OSError: pass
+
 class Assets:
-    def __init__(self,config,seed):
+    def __init__(self,config,seed,agent=None):
         self.config=config; self.seed=seed; self.caps={}; self.ready=False; self.lock=threading.Lock()
-        self.slots=threading.BoundedSemaphore(3); self.cache=collections.OrderedDict(); self.bytes=0
+        self.slots=threading.BoundedSemaphore(CONCURRENT_ASSETS); self.cache=collections.OrderedDict(); self.bytes=0
+        self.disk=DiskCache(config.asset_cache,config.login_uri+"|"+str(agent)) if agent and getattr(config,"asset_cache",None) else None
+        self.disk_hits=0
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
     def negotiate(self):
         if not self.seed: raise AssetError('Grid returned no seed capability.')
@@ -101,8 +162,12 @@ class Assets:
             if not self.ready: raise AssetError('CAPS not ready.')
             cap=(self.caps.get('GetTexture') if kind=='texture' else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
         if not cap: raise AssetError('Grid did not grant this asset capability.')
-        if not self.slots.acquire(blocking=False): raise AssetError('Asset loader busy.')
+        if not self.slots.acquire(blocking=False): raise AssetBusy('Asset loader busy.')
         try:
+            cached=self.disk.get(*key) if self.disk else None
+            if cached is not None:
+                with self.lock: self.disk_hits+=1
+                return cached
             url=urllib.parse.urlsplit(cap)
             query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
             query.append(('texture_id' if kind=='texture' else 'mesh_id',str(ident)))
@@ -117,6 +182,8 @@ class Assets:
                     self.cache[key]=data; self.bytes+=len(data)
                 while self.bytes>96*1024*1024 or len(self.cache)>512:
                     _,old=self.cache.popitem(last=False); self.bytes-=len(old)
+            if self.disk: self.disk.put(*key,data)
             return data
         finally:
             self.slots.release()
+

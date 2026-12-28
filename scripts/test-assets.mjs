@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {deflateSync} from 'node:zlib';
-import {decodeMesh} from '../web/assets.mjs';
+import {decodeMesh,AssetLoader} from '../web/assets.mjs';
 import {buildTexturedObjects,textureFaces,ObjectStore} from '../web/objects.mjs';
 const bytes=(s)=>Buffer.from(s),int=n=>{const b=Buffer.alloc(4);b.writeInt32BE(n);return b;},real=n=>{const b=Buffer.alloc(8);b.writeDoubleBE(n);return b;},cat=(...a)=>Buffer.concat(a);
 function llsd(v){if(Buffer.isBuffer(v))return cat(bytes('b'),int(v.length),v);if(Array.isArray(v))return cat(bytes('['),int(v.length),...v.map(llsd),bytes(']'));if(typeof v==='number')return Number.isInteger(v)?cat(bytes('i'),int(v)):cat(bytes('r'),real(v));if(typeof v==='object')return cat(bytes('{'),int(Object.keys(v).length),...Object.entries(v).flatMap(([k,x])=>[bytes('k'),int(k.length),bytes(k),llsd(x)]),bytes('}'));throw Error('fixture type');}
@@ -14,3 +14,28 @@ const store=new ObjectStore();store.items.set(10,{id:10,pcode:9,state:0,scale:[2
 const reqs=[],res=buildTexturedObjects(store,256,256,{meshes:new Map([['abc',decoded]]),request:(...a)=>reqs.push(a)});
 assert.equal(res.meshCount,1);assert.equal(res.proxies,0);assert.equal(res.batches.length,1);assert.equal(res.batches[0].vertices.length,27);assert.equal(res.batches[0].id,texture.toString('hex'));assert(reqs.some(r=>r[0]==='texture'));assert(res.batches[0].vertices.every(Number.isFinite));
 console.log('Mesh binary LLSD, zlib, UV, per-face textures and real vertex batches passed');
+
+
+// Loader starts the highest priority resources first, de-duplicates and bounds
+// concurrent transfers, and does not add a per-asset idle delay.
+const started=[], completed=[], releases=[];
+const loader=new AssetLoader({},kind=>completed.push(kind),()=>{},2);
+loader.ready=true;
+loader.fetch=async(kind,id)=>{started.push(id);await new Promise(r=>releases.push(r));};
+const ids=[1,2,3,4].map(n=>n.toString(16).padStart(32,'0'));
+loader.request('texture',ids[0],100);
+loader.request('texture',ids[1],20);
+loader.request('mesh',ids[2],5);
+loader.request('texture',ids[0],0);
+loader.request('texture',ids[3],50);
+await new Promise(r=>setImmediate(r));
+assert.deepEqual(started,[ids[0],ids[2]]);
+assert.equal(loader.active,2);
+releases.shift()();await new Promise(r=>setImmediate(r));
+assert.deepEqual(started,[ids[0],ids[2],ids[1]]);
+assert.equal(loader.pending.size,3);
+assert.deepEqual(completed,['texture']);
+while(releases.length){releases.shift()();await new Promise(r=>setImmediate(r));}
+assert.equal(loader.pending.size,0);
+loader.stop();
+console.log('Asset priority, deduplication and immediate bounded queue dispatch passed');
