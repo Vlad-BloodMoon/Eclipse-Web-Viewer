@@ -1,0 +1,33 @@
+name: Web prototype CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: stable
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - name: Test Rust core
+        run: cargo +stable test --locked --manifest-path crates/eclipse-core/Cargo.toml
+      - name: Test JavaScript
+        run: |
+          node --check web/viewer.mjs
+          node scripts/test-math.mjs
+      - name: Build static web viewer
+        run: bash scripts/build.sh
+      - name: Verify WebAssembly exports
+        run: |
+          node --input-type=module -e 'import { readFile } from "node:fs/promises"; const {instance} = await WebAssembly.instantiate(await readFile("dist/eclipse_core.wasm")); const e=instance.exports; if(e.scene_vertex_count()!==1572 || !e.scene_ptr() || !(e.memory instanceof WebAssembly.Memory)) throw Error("Invalid scene exports"); const vertices=new Float32Array(e.memory.buffer,e.scene_ptr(),e.scene_vertex_count()*6); if(!vertices.every(Number.isFinite)) throw Error("Invalid scene data"); console.log("WASM scene verified");'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eclipse-web-prototype
+          path: dist/
+          retention-days: 7

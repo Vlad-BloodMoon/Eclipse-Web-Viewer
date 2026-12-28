@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Eclipse Web Viewer</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header><div class="brand"><span class="moon" aria-hidden="true"></span><h1>Eclipse <span>Web Viewer</span></h1></div><span class="mode">Offline prototype</span></header>
+  <main>
+    <canvas id="scene" aria-label="Interactive local 3D terrain and prim demo" tabindex="0"></canvas>
+    <aside><h2>Local rendering test</h2><p id="status" role="status">Starting WebGPU and WebAssembly…</p><dl><div><dt>Rendering</dt><dd id="gpu">Pending</dd></div><div><dt>Geometry</dt><dd id="geometry">Pending</dd></div><div><dt>Grid connection</dt><dd>Offline</dd></div></dl><button id="reset" disabled>Reset camera</button><p class="hint">Drag to orbit · Scroll to zoom<br>Arrow keys to move the camera</p></aside>
+  </main>
+  <footer>All geometry and rendering run on your device. No video streaming or grid connection.</footer>
+  <script type="module" src="./viewer.mjs"></script>
+</body>
+</html>

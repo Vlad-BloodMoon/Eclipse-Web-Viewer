@@ -1,0 +1,88 @@
+import { multiply, lookAt, perspective } from './math.mjs';
+
+const canvas = document.querySelector('#scene');
+const status = document.querySelector('#status');
+const reset = document.querySelector('#reset');
+const camera = { yaw: 0.75, pitch: 0.42, distance: 18, target: [0, 0, 0] };
+const initial = () => Object.assign(camera, {yaw:0.75, pitch:0.42, distance:18, target:[0,0,0]});
+let alive = true;
+
+async function start() {
+  if (!window.isSecureContext || !navigator.gpu) throw new Error('WebGPU is unavailable. Use a compatible browser on HTTPS or localhost.');
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('No compatible WebGPU adapter was found.');
+  const device = await adapter.requestDevice();
+  device.lost.then(info => { alive = false; reset.disabled = true; status.textContent = 'GPU device lost: ' + info.message + '. Reload to retry.'; });
+  device.addEventListener('uncapturederror', event => { alive=false; reset.disabled=true; status.textContent = 'WebGPU error: ' + event.error.message; });
+  const result = await fetch('./eclipse_core.wasm');
+  if (!result.ok) throw new Error('WebAssembly module missing. Build the project first.');
+  const { instance } = await WebAssembly.instantiate(await result.arrayBuffer());
+  const core = instance.exports;
+  const count = core.scene_vertex_count();
+  const data = new Float32Array(core.memory.buffer, core.scene_ptr(), count * 6);
+  const buffer = device.createBuffer({size:data.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
+  device.queue.writeBuffer(buffer,0,data);
+  const uniforms = device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const context = canvas.getContext('webgpu');
+  if (!context) throw new Error('Unable to create the WebGPU canvas.');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({device,format,alphaMode:'opaque'});
+  const shader = device.createShaderModule({code:`
+    struct Camera { viewProjection: mat4x4<f32> }
+    @group(0) @binding(0) var<uniform> camera: Camera;
+    struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) color: vec3<f32> }
+    @vertex fn vs(@location(0) position: vec3<f32>, @location(1) color: vec3<f32>) -> VertexOutput {
+      var out: VertexOutput;
+      out.position = camera.viewProjection * vec4<f32>(position, 1.0);
+      out.color = color;
+      return out;
+    }
+    @fragment fn fs(in: VertexOutput) -> @location(0) vec4<f32> { return vec4<f32>(in.color, 1.0); }
+  `});
+  const pipeline = await device.createRenderPipelineAsync({
+    layout:'auto',
+    vertex:{module:shader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},
+    fragment:{module:shader,entryPoint:'fs',targets:[{format}]},
+    primitive:{topology:'triangle-list'},
+    depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}
+  });
+  const binding = device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:uniforms}}]});
+  let depth, width=0, height=0;
+  let scheduled=false;
+  function draw() {
+    scheduled=false;
+    if (!alive) return;
+    const dpr=Math.min(window.devicePixelRatio || 1,2);
+    const w=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientWidth*dpr)));
+    const h=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientHeight*dpr)));
+    if (w!==width || h!==height) {
+      width=w; height=h; canvas.width=w; canvas.height=h; depth?.destroy();
+      depth=device.createTexture({size:[w,h],format:'depth24plus',usage:GPUTextureUsage.RENDER_ATTACHMENT});
+    }
+    const {yaw,pitch,distance,target}=camera;
+    const eye=[target[0]+distance*Math.cos(pitch)*Math.sin(yaw),target[1]+distance*Math.sin(pitch),target[2]+distance*Math.cos(pitch)*Math.cos(yaw)];
+    device.queue.writeBuffer(uniforms,0,multiply(perspective(Math.PI/3,width/height,0.1,100),lookAt(eye,target)));
+    const encoder=device.createCommandEncoder();
+    const pass=encoder.beginRenderPass({
+      colorAttachments:[{view:context.getCurrentTexture().createView(),clearValue:{r:0.075,g:0.105,b:0.16,a:1},loadOp:'clear',storeOp:'store'}],
+      depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}
+    });
+    pass.setPipeline(pipeline); pass.setBindGroup(0,binding); pass.setVertexBuffer(0,buffer); pass.draw(count); pass.end();
+    device.queue.submit([encoder.finish()]);
+  }
+  function invalidate(){ if (!scheduled && alive) {scheduled=true;requestAnimationFrame(draw);} }
+  new ResizeObserver(invalidate).observe(canvas);
+  let pointer=null;
+  canvas.addEventListener('pointerdown', e=>{if(pointer!==null)return;pointer=e.pointerId;canvas.setPointerCapture(pointer);canvas.focus();});
+  canvas.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;camera.yaw-=e.movementX*0.006;camera.pitch=Math.max(0.1,Math.min(1.45,camera.pitch+e.movementY*0.006));invalidate();});
+  for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,e=>{if(pointer===e.pointerId)pointer=null;});
+  canvas.addEventListener('wheel',e=>{e.preventDefault();camera.distance=Math.max(4,Math.min(45,camera.distance*Math.exp(e.deltaY*0.001)));invalidate();},{passive:false});
+  canvas.addEventListener('keydown',e=>{const step=0.4;const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
+  reset.addEventListener('click',()=>{initial();invalidate();});
+  document.querySelector('#gpu').textContent='WebGPU · local GPU';
+  document.querySelector('#geometry').textContent=count/3 + ' triangles · Rust/WASM';
+  status.textContent='Ready. Offline demo scene loaded.';
+  reset.disabled=false;
+  invalidate();
+}
+start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});
