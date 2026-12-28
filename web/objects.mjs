@@ -1,8 +1,7 @@
 import {sculptMesh} from './sculpt.mjs';
 // LLUDP layout reference: public Aurora crates/aurora-net/src/objects.rs and
 // message_template.msg; independent JS implementation for Eclipse.
-// Geometry below is deliberately limited to basic prims. Mesh/sculpt assets
-// are represented by optional bounds, never claimed to be decoded meshes.
+// Live primitive geometry, mesh LODs, sculpt maps and optional diagnostic bounds.
 class Reader {
   constructor(bytes){this.b=bytes;this.v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);this.i=0;}
   take(n){if(n<0||this.i+n>this.b.length)throw Error('Truncated object packet');const a=this.b.subarray(this.i,this.i+n);this.i+=n;return a;}
@@ -78,19 +77,40 @@ const box=prism(4),cyl=prism(16),tri=prism(3),ball=sphere();
 const linearCache=new Map();
 function linearGeometry(s){
  const key=JSON.stringify(s);if(linearCache.has(key))return linearCache.get(key);
- if(s.profileBegin||s.profileEnd||s.hollow)return null;
  const profile=s.profile&15,n=profile===1?4:profile===0?16:[2,3,4].includes(profile)?3:0;if(!n)return null;
  const scalar=x=>(x>127?x-256:x)*.01,[sx,sy,ex,ey,tw,tw0]=s.args;
- const start=s.begin/50000,end=1-s.end/50000;if(end<=start)return null;
+ const start=s.begin/50000,end=1-s.end/50000,ps=s.profileBegin/50000,pe=1-s.profileEnd/50000,hollow=s.hollow/50000;
+ if(end<=start||pe<=ps||hollow>=1)return null;
  const angle0=scalar(tw0)*Math.PI,angle1=scalar(tw)*Math.PI,steps=Math.min(8,Math.max(1,Math.ceil(Math.abs(angle1-angle0)*2)));
  const scale=(packed,t)=>{const a=(200-packed)*.01;return a<1?1+(a-1)*t:2-a+(a-1)*t;};
- const ring=(t,i)=>{const a=2*Math.PI*i/n+(n===4?Math.PI/4:0),r=n===4?Math.SQRT1_2:.5,x=r*Math.cos(a)*scale(sx,t),y=r*Math.sin(a)*scale(sy,t),rot=angle0+(angle1-angle0)*t;return [x*Math.cos(rot)-y*Math.sin(rot)+scalar(ex)*t,x*Math.sin(rot)+y*Math.cos(rot)+scalar(ey)*t,t-.5];};
+ const polygon=(u,count)=>{const f=u*count,i=Math.floor(f),p=f-i,a=2*Math.PI*i/count+(count===4?Math.PI/4:0),b=a+2*Math.PI/count,r=count===4?Math.SQRT1_2:.5;return [r*(Math.cos(a)*(1-p)+Math.cos(b)*p),r*(Math.sin(a)*(1-p)+Math.sin(b)*p)];};
+ const hole=(s.profile>>4)&15,hn=hole===1?16:hole===2?4:hole===3?3:n;
+ const ring=(t,u,inner=false)=>{const xy=polygon(u,inner?hn:n),r=inner?hollow:1,x=xy[0]*scale(sx,t)*r,y=xy[1]*scale(sy,t)*r,rot=angle0+(angle1-angle0)*t;return [x*Math.cos(rot)-y*Math.sin(rot)+scalar(ex)*t,x*Math.sin(rot)+y*Math.cos(rot)+scalar(ey)*t,t-.5];};
  const center=t=>[scalar(ex)*t,scalar(ey)*t,t-.5],g=[],faces=[];
  const triangle=(a,b,c,face)=>{g.push(a,b,c);faces.push(face);};
- for(let i=0;i<n;i++){
-   for(let j=0;j<steps;j++){const t=start+(end-start)*j/steps,u=start+(end-start)*(j+1)/steps,a=ring(t,i),b=ring(t,i+1),c=ring(u,i),d=ring(u,i+1),f=n===16?1:i+1;triangle(a,b,d,f);triangle(a,d,c,f);}
-   triangle(center(start),ring(start,i+1),ring(start,i),n===16?2:n+1);
-   triangle(center(end),ring(end,i),ring(end,i+1),0);
+ const quad=(a,b,c,d,face)=>{triangle(a,b,c,face);triangle(a,c,d,face);};
+ const points=[ps,pe];for(const count of new Set(hollow?[n,hn]:[n]))for(let i=1;i<count;i++){const u=i/count;if(u>ps&&u<pe)points.push(u);}
+ points.sort((a,b)=>a-b);
+ const unique=points.filter((u,i)=>!i||u-points[i-1]>1e-8),bottom=n===16?2:n+1,innerFace=bottom+1,cutFace=innerFace+(hollow?1:0);
+ for(let i=0;i<unique.length-1;i++){
+   const p=unique[i],q=unique[i+1],f=n===16?1:Math.min(n,Math.floor((p+q)*.5*n)+1);
+   for(let j=0;j<steps;j++){const t=start+(end-start)*j/steps,u=start+(end-start)*(j+1)/steps;
+     quad(ring(t,p),ring(t,q),ring(u,q),ring(u,p),f);
+     if(hollow)quad(ring(t,q,true),ring(t,p,true),ring(u,p,true),ring(u,q,true),innerFace);
+   }
+   if(hollow){
+     quad(ring(start,q),ring(start,p),ring(start,p,true),ring(start,q,true),bottom);
+     quad(ring(end,p),ring(end,q),ring(end,q,true),ring(end,p,true),0);
+   }else{
+     triangle(center(start),ring(start,q),ring(start,p),bottom);
+     triangle(center(end),ring(end,p),ring(end,q),0);
+   }
+ }
+ if(ps>0||pe<1)for(let j=0;j<steps;j++){
+   const t=start+(end-start)*j/steps,u=start+(end-start)*(j+1)/steps;
+   const inner=(v,p)=>hollow?ring(v,p,true):center(v);
+   quad(inner(t,ps),ring(t,ps),ring(u,ps),inner(u,ps),cutFace);
+   quad(ring(t,pe),inner(t,pe),inner(u,pe),ring(u,pe),cutFace+1);
  }
  g.faceIndices=faces;if(linearCache.size>=512)linearCache.delete(linearCache.keys().next().value);linearCache.set(key,g);return g;
 }
@@ -121,7 +141,7 @@ export function buildObjects(store,width,height,{bounds=true,markers=true,agent=
 // Render batches grouped by actual face texture; mesh LODs are decoded by
 // assets.mjs. Unsupported parametric shapes keep the explicit bounds option.
 export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),limit=240000}={}){
- const groups=new Map(),alphaGroups=new Set();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0;
+ const groups=new Map(),alphaGroups=new Set();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0;
  const order=[];
  for(const o of store.items.values()){
    const t=world(o,store.items);if(!t)continue;
@@ -137,23 +157,47 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    const priority=Math.max(0,distance-radius)+(dot<-.2?view.far:dot<.4?view.far*.35:0);
    order.push({o,t,distance,priority});
  }
- if(position||view)order.sort((a,b)=>a.priority-b.priority);
+ // Render actual mesh assets before tessellated sculpties or diagnostic boxes.
+ // Reserve a useful share of the scene budget for ordinary prims/sculpts.
+ for(const entry of order){const o=entry.o;entry.geom=o.pcode===9&&!o.state?geometry(o):null;entry.rank=o.pcode===47?0:o.meshId&&meshes.get(o.meshId)?1:entry.geom||o.sculptId&&sculpts.get(o.sculptId)?2:3;}
+ order.sort((a,b)=>a.rank-b.rank||a.priority-b.priority);
+ let meshTriangles=0,remainingMeshes=order.filter(e=>e.rank===1&&e.o.pcode===9&&!e.o.state).length;
+ const meshBudget=Math.floor(limit*.55);
  const white={id:'',color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0,fullbright:false};
- for(const {o,t,priority,distance} of order){
+ for(const {o,t,priority,distance,geom:primitive} of order){
   const av=o.pcode===47;if(av){avatars++;if(!markers)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
   let loaded=o.meshId?meshes.get(o.meshId):null;
+  if(loaded){
+    meshCandidates++;
+    const levels=[loaded,...(loaded.alternatives??[])],angular=Math.max(...o.scale)/Math.max(1,distance);
+    const preferred=angular>.35?0:angular>.12?1:angular>.045?2:3;
+    const available=Math.min(limit-triangles,meshBudget-meshTriangles);
+    const preferredLevels=levels.slice(Math.min(preferred,levels.length-1)),fair=Math.min(available,Math.max(512,available/Math.max(1,remainingMeshes--)*2));
+    const chosen=preferredLevels.find(level=>level.triangles<=fair)
+       ??levels.find(level=>level.triangles<=fair)
+       ??preferredLevels.find(level=>level.triangles<=available)
+       ??levels.find(level=>level.triangles<=available);
+    if(!chosen){budgetDeferred++;skipped++;continue;}
+    if(chosen!==loaded)lodReduced++;
+    loaded=chosen;
+  }
   if(o.sculptId){
    const image=sculpts.get(o.sculptId);
    if(!sculpts.has(o.sculptId))request('sculpt',o.sculptId,priority-10);
    if(image){
-    const angular=Math.max(...o.scale)/Math.max(1,distance),detail=angular>.5?32:angular>.15?16:8,key=o.sculptId+':'+o.sculptType+':'+detail;
+    const angular=Math.max(...o.scale)/Math.max(1,distance);
+    let detail=angular>.5?32:angular>.15?16:angular>.05?8:4;
+    // Keep room for remaining objects; lower sculpt resolution, not partial meshes.
+    const share=Math.max(32,(limit-triangles)/Math.max(1,order.length-rendered-skipped));
+    while(detail>4&&detail*detail*2>share*4)detail/=2;
+    const key=o.sculptId+':'+o.sculptType+':'+detail;
     if(!sculptGeometry.has(key)){try{if(sculptGeometry.size>=1024)sculptGeometry.delete(sculptGeometry.keys().next().value);sculptGeometry.set(key,sculptMesh(image,o.sculptType,detail));}catch{sculptGeometry.set(key,null);}}
     loaded=sculptGeometry.get(key);
    }
    for(const id of new Set((o.faces??[]).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);
   }
   if(o.meshId&&!meshes.has(o.meshId)){request('mesh',o.meshId,priority-5);for(const id of new Set((o.faces??[]).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);}
-  let geom=av?ball:geometry(o),proxy=false;
+  let geom=av?ball:primitive,proxy=false;
   if(!loaded&&!geom){if(o.meshId){if(meshes.has(o.meshId))meshUnavailable++;else meshWaiting++;}else if(o.sculpt)sculptBounds++;else shapeBounds++;if(!bounds){skipped++;continue;}if(o.faces?.length&&o.faces.every(f=>f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')){skipped++;continue;}geom=box;proxy=true;}
   const pieces=[];
   if(loaded){for(let i=0;i<loaded.faces.length;i++){const face=loaded.faces[i];if(face)pieces.push({face:i,mesh:face});}}
@@ -165,35 +209,47 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
      pieces.push({face,verts:geom.slice(i,i+3)});
    }
   }
-  const getWorld=v=>{const p=add(t.pos,rotate(t.rot,v.map((n,i)=>n*(av?[.55,.55,1.75][i]:o.scale[i]))));return [p[0]-(width-1)/2,p[2],(height-1)/2-p[1]];};
+  const total=pieces.reduce((sum,piece)=>sum+(piece.mesh?.indices.length??3)/3,0);
+  if(triangles+total>limit){budgetDeferred++;skipped++;continue;}
+  const before=triangles;
+  const scale=av?[.55,.55,1.75]:o.scale;
+  const [rx,ry,rz]=[rotate(t.rot,[scale[0],0,0]),rotate(t.rot,[0,scale[1],0]),rotate(t.rot,[0,0,scale[2]])];
+  const ox=t.pos[0]-(width-1)/2,oy=t.pos[2],oz=(height-1)/2-t.pos[1];
+  const getWorld=([x,y,z])=>[ox+rx[0]*x+ry[0]*y+rz[0]*z,oy+rx[2]*x+ry[2]*y+rz[2]*z,oz-rx[1]*x-ry[1]*y-rz[1]*z];
   let drawn=false;
   for(const piece of pieces){
-   const f=av||proxy?{...white,color:av?(o.uuid===agent?[.91,.73,.38,1]:[.27,.8,.69,1]):[.47,.53,.6,o.rgba?.[3]??1]}:(o.faces?.[piece.face]??{...white,color:o.rgba??white.color});
+   const f=av||proxy?{...white,color:av?(o.uuid===agent?[.91,.73,.38,1]:[.27,.8,.69,1]):[.47,.53,.6,Math.min(.18,o.rgba?.[3]??1)]}:(o.faces?.[piece.face]??{...white,color:o.rgba??white.color});
    if(f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')continue;
    const texture=f.id==='5748deccf629461c9a36a35a221fe21f'||/^0+$/.test(f.id)?'':f.id;
    if(texture)request('texture',texture,priority);
    const id=texture||'';if(f.color[3]<.995)alphaGroups.add(id);const indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
    const n=indices?.length??3;
-   if(triangles+n/3>limit){skipped++;break;}
+
    let arr=groups.get(id);if(!arr){if(groups.size>=768){skipped++;continue;}arr=[];groups.set(id,arr);}
+   const co=Math.cos(f.rotation),si=Math.sin(f.rotation),[red,green,blue,opacity]=f.color;
    for(let j=0;j<n;j+=3){
-    const ids=indices?Array.from(indices.subarray(j,j+3)):[0,1,2],local=positions?ids.map(k=>Array.from(positions.subarray(k*3,k*3+3))):verts;
-    const points=local.map(getWorld);
-    const [a,b,c]=points,u=b.map((x,k)=>x-a[k]),v=c.map((x,k)=>x-a[k]),normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]],l=Math.hypot(...normal)||1;
-    const shade=f.fullbright?1:.64+.36*Math.abs((normal[0]*.37+normal[1]*.83+normal[2]*.41)/l);
-    const lu=local[1].map((x,k)=>x-local[0][k]),lv=local[2].map((x,k)=>x-local[0][k]),ln=[lu[1]*lv[2]-lu[2]*lv[1],lu[2]*lv[0]-lu[0]*lv[2],lu[0]*lv[1]-lu[1]*lv[0]];
-    const axis=ln.map(Math.abs).indexOf(Math.max(...ln.map(Math.abs)));
+    const i0=indices?indices[j]:0,i1=indices?indices[j+1]:1,i2=indices?indices[j+2]:2;
+    const vertex=k=>[positions[k*3],positions[k*3+1],positions[k*3+2]];
+    const local=positions?[vertex(i0),vertex(i1),vertex(i2)]:verts;
+    const [a,b,c]=local.map(getWorld),ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2],nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+    const shade=f.fullbright?1:.64+.36*Math.abs((nx*.37+ny*.83+nz*.41)/(Math.hypot(nx,ny,nz)||1));
+    let axis=2;
+    if(!uv){
+      const [p,q,r]=local,ax=q[0]-p[0],ay=q[1]-p[1],az=q[2]-p[2],bx=r[0]-p[0],by=r[1]-p[1],bz=r[2]-p[2];
+      const x=Math.abs(ay*bz-az*by),y=Math.abs(az*bx-ax*bz),z=Math.abs(ax*by-ay*bx);
+      axis=x>=y&&x>=z?0:y>=z?1:2;
+    }
+    const ids=[i0,i1,i2],points=[a,b,c];
     for(let k=0;k<3;k++){
-      const p=local[k];const tex=uv?[uv[ids[k]*2],uv[ids[k]*2+1]]:axis===2?[p[0]+.5,p[1]+.5]:axis===0?[p[1]+.5,p[2]+.5]:[p[0]+.5,p[2]+.5];
-      const x=tex[0]-.5,y=tex[1]-.5,co=Math.cos(f.rotation),si=Math.sin(f.rotation);
-      arr.push(...points[k],...f.color.slice(0,3).map(x=>x*shade),f.color[3],(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov));
+      const p=local[k],id=ids[k],w=points[k],x=uv?uv[id*2]-.5:axis===0?p[1]:p[0],y=uv?uv[id*2+1]-.5:axis===2?p[1]:p[2];
+      arr.push(w[0],w[1],w[2],red*shade,green*shade,blue*shade,opacity,(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov));
     }
     triangles++;drawn=true;
    }
   }
-  if(drawn){rendered++;if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else meshCount++;}else if(!av)primCount++;}
+  if(drawn){rendered++;if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
  }
- return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,errors:store.errors};
+ return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,errors:store.errors};
 }
 
 

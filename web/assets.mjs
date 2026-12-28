@@ -28,11 +28,11 @@ function unpack(data,n,domain,defaults){
  for(let i=0;i<out.length;i++)out[i]=lo[i%n]+v.getUint16(i*2,true)/65535*(hi[i%n]-lo[i%n]);return out;
 }
 export async function decodeMesh(bytes){
- const head=new LLSD(bytes),header=head.value();
+ const head=new LLSD(bytes),header=head.value(),levels=[];let lastError;
  for(const lod of ['high_lod','medium_lod','low_lod','lowest_lod']){
   const info=header?.[lod];if(!info||!Number.isInteger(info.offset)||!Number.isInteger(info.size)||info.offset<0||info.size<=0)continue;
   const start=head.i+info.offset,end=start+info.size;if(end>bytes.length)continue;
-  const raw=await inflate(bytes.subarray(start,end)),faces=new LLSD(raw).value();
+  try{const raw=await inflate(bytes.subarray(start,end)),faces=new LLSD(raw).value();
   if(!Array.isArray(faces)||faces.length>255)throw Error('Invalid mesh face count');
   let triangles=0;
   const result=faces.map(face=>{
@@ -47,9 +47,11 @@ export async function decodeMesh(bytes){
    for(let i=0;i<indices.length;i++){indices[i]=v.getUint16(i*2,true);if(indices[i]>=count)throw Error('Invalid mesh index');}
    return {positions,uv,indices};
   });
-  return {faces:result,lod,triangles,rigged:!!header.skin?.size};
+  if(triangles)levels.push({faces:result,lod,triangles});
+  }catch(error){lastError=error;}
  }
- throw Error('Mesh contains no supported LOD');
+ if(!levels.length)throw lastError??Error('Mesh contains no supported LOD');
+ return {...levels[0],alternatives:levels.slice(1),rigged:!!header.skin?.size};
 }
 
 export class AssetLoader {
@@ -91,7 +93,7 @@ export class AssetLoader {
    catch(error){const failure=Error(String(error.message??error));failure.retryable=true;throw failure;}
    if(!response.ok){const error=Error('Asset fetch failed: '+response.status);error.busy=response.status===503;error.retryable=[502,504].includes(response.status);throw error;}
    if(kind==='mesh'){
-     const data=await decodeMesh(new Uint8Array(await response.arrayBuffer()));if(!this.closed){const bytes=data.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+f.uv.byteLength+f.indices.byteLength:0),0);if(this.meshBytes+bytes>128*1024*1024)throw Error('Local mesh budget reached');this.meshBytes+=bytes;this.meshes.set(id,data);}
+     const data=await decodeMesh(new Uint8Array(await response.arrayBuffer()));if(!this.closed){const bytes=[data,...data.alternatives].reduce((total,level)=>total+level.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+f.uv.byteLength+f.indices.byteLength:0),0),0);if(this.meshBytes+bytes>128*1024*1024)throw Error('Local mesh budget reached');this.meshBytes+=bytes;this.meshes.set(id,data);}
    }else if(kind==='sculpt'){
      const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
      try{if(!this.closed){const w=Math.min(128,bitmap.width),h=Math.min(128,bitmap.height),canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,0,0,w,h);if(this.sculptBytes+w*h*4>32*1024*1024)throw Error('Local sculpt map budget reached');this.sculptBytes+=w*h*4;this.sculpts.set(id,{width:w,height:h,pixels:ctx.getImageData(0,0,w,h).data});}}finally{bitmap.close();}

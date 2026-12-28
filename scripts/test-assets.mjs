@@ -86,3 +86,23 @@ const alphaResult=buildTexturedObjects(sc,256,256,{sculpts:new Map([['map',image
 assert(alphaResult.batches[0].hasAlpha);
 assert(Math.abs(alphaResult.batches[0].vertices[6]-.4)<1e-6);
 console.log('Per-face opacity survives scene construction and flags translucent batches');
+
+{
+// High/low LODs are decoded independently; a malformed high LOD cannot hide a valid lower LOD.
+const twoLods=cat(bytes('<?llsd/binary?>\n'),llsd({high_lod:{offset:0,size:a.length},low_lod:{offset:a.length,size:a.length}}),a,a);
+const multi=await decodeMesh(twoLods);assert.equal(multi.alternatives.length,1);assert.equal(multi.alternatives[0].lod,'low_lod');
+const corrupt=Buffer.from(a);corrupt.fill(0);
+const fallback=await decodeMesh(cat(bytes('<?llsd/binary?>\n'),llsd({high_lod:{offset:0,size:a.length},low_lod:{offset:a.length,size:a.length}}),corrupt,a));
+assert.equal(fallback.lod,'low_lod');
+const lodCrowded=new ObjectStore(),sample=store.items.get(10);
+const base={...sample,pcode:9,state:0,parent:0,rot:[0,0,0,1],rgba:[1,1,1,1],faces,scale:[1,1,1]};
+const form={path:16,profile:1,begin:0,end:0,args:[100,100,0,0,0,0,0,0,0,0,0],profileBegin:0,profileEnd:0,hollow:0};
+for(let i=0;i<20;i++)lodCrowded.items.set(i,{...base,id:i,pos:[100+i*.1,100,25],sculpt:false,meshId:null,form});
+lodCrowded.items.set(100,{...base,id:100,pos:[105,100,25],sculpt:true,meshId:'abc'});
+const budget=buildTexturedObjects(lodCrowded,256,256,{meshes:new Map([['abc',multi]]),limit:40,position:[100,100,25]});
+assert.equal(budget.meshCount,1);assert(budget.budgetDeferred>0);assert(budget.triangles<=40);
+const hollowStore=new ObjectStore();hollowStore.items.set(1,{...base,id:1,pos:[100,100,25],meshId:null,sculpt:false,form:{...form,hollow:25000,profileBegin:5000,profileEnd:5000}});
+const hollowResult=buildTexturedObjects(hollowStore,256,256,{bounds:false});
+assert.equal(hollowResult.primCount,1);assert.equal(hollowResult.proxies,0);assert(hollowResult.triangles>16);assert(hollowResult.batches.every(b=>b.vertices.every(Number.isFinite)));
+console.log('Mesh LOD fallback, budget priority, complete-object budget and hollow/profile-cut straight prim fixtures passed');
+}
