@@ -31,3 +31,20 @@ class EnvironmentTests(unittest.TestCase):
         with Image.open(io.BytesIO(texture_png(raw.getvalue(),sculpt=True))) as image:
             self.assertEqual(image.mode,'RGB');self.assertEqual(image.getpixel((0,0)),(80,140,200))
         with Image.open(io.BytesIO(texture_png(raw.getvalue()))) as image: self.assertEqual(image.getpixel((0,0))[3],0)
+
+class AssetFallbackTests(unittest.TestCase):
+    def test_alternate_caps_once(self):
+        from assets import Assets
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from urllib.error import HTTPError
+        raw=io.BytesIO();Image.new('RGBA',(8,8),(80,140,200,255)).save(raw,format='PNG')
+        conf=SimpleNamespace(asset_cache=None,login_uri='https://example.test')
+        a=Assets(conf,None);a.ready=True;a.caps={'GetTexture':'https://example.test/texture','ViewerAsset':'https://example.test/asset'}
+        denied=HTTPError('https://example.test/texture',404,'missing',None,None)
+        with patch('assets.bounded_asset_get',side_effect=[denied,raw.getvalue()]) as get:
+            self.assertTrue(a.get('texture','1'*32));self.assertEqual(get.call_count,2);self.assertIn('/asset?',get.call_args.args[1])
+        self.assertEqual(a.metrics()['fallbackRecovered'],1)
+        with patch('assets.bounded_asset_get',side_effect=HTTPError('https://example.test/texture',403,'denied',None,None)) as get:
+            with self.assertRaises(Exception):a.get('texture','2'*32)
+            self.assertEqual(get.call_count,1)

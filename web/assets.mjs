@@ -99,7 +99,7 @@ export class AssetLoader {
      try{if(!this.closed){const w=Math.min(128,bitmap.width),h=Math.min(128,bitmap.height),canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,0,0,w,h);if(this.sculptBytes+w*h*4>32*1024*1024)throw Error('Local sculpt map budget reached');this.sculptBytes+=w*h*4;this.sculpts.set(id,{width:w,height:h,pixels:ctx.getImageData(0,0,w,h).data});}}finally{bitmap.close();}
    }else{
      const bitmap=await createImageBitmap(await response.blob());
-     try{if(!this.closed){await this.onTexture(id,bitmap,response.headers.get("X-Texture-Alpha")!=="opaque");if(!this.closed)this.textures.set(id,true);}}finally{bitmap.close();}
+     try{if(!this.closed){const evicted=await this.onTexture(id,bitmap,response.headers.get("X-Texture-Alpha")!=="opaque",this.desired.get("texture"+id)?.priority??100);if(!this.closed){for(const old of evicted??[])this.textures.delete(old);this.textures.set(id,true);}}}finally{bitmap.close();}
    }
  }
  stop(){this.closed=true;clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();}

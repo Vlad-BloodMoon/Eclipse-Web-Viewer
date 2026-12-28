@@ -15,7 +15,7 @@ class Reader {
 function quat(v){return normalize([...v,Math.sqrt(Math.max(0,1-v.reduce((s,n)=>s+n*n,0)))]);}
 function normalize(q){const l=Math.hypot(...q);return l>0&&Number.isFinite(l)?q.map(n=>n/l):[0,0,0,1];}
 export function textureFaces(data){
- const defaults=()=>({id:'',color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0,fullbright:false});
+ const defaults=()=>({id:'',color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0,fullbright:false,bump:0,shiny:0,texgen:0,media:false,glow:0,materialId:null});
  const faces=Array.from({length:45},defaults),r=new Reader(data);
  const field=(n,apply)=>{const def=r.take(n);faces.forEach(f=>apply(f,def));for(;;){let mask=0n,k=0,b;do{b=r.u8();mask=(mask<<7n)|BigInt(b&127);if(++k>7)throw Error('TE mask');}while(b&128);if(!mask)break;const v=r.take(n);for(let i=0;i<faces.length;i++)if(mask&(1n<<BigInt(i)))apply(faces[i],v);}};
  const float=b=>{const x=new DataView(b.buffer,b.byteOffset,b.byteLength).getFloat32(0,true);return Number.isFinite(x)?Math.max(-100,Math.min(100,x)):1;};
@@ -23,36 +23,39 @@ export function textureFaces(data){
  try{
  field(16,(f,b)=>f.id=hex(b));field(4,(f,b)=>f.color=Array.from(b,v=>(255-v)/255));
  field(4,(f,b)=>f.su=float(b));field(4,(f,b)=>f.sv=float(b));
- field(2,(f,b)=>f.ou=short(b)/32767);field(2,(f,b)=>f.ov=short(b)/32767);field(2,(f,b)=>f.rotation=short(b)/32768*Math.PI*2);field(1,(f,b)=>f.fullbright=!!(b[0]&32));
+ field(2,(f,b)=>f.ou=short(b)/32767);field(2,(f,b)=>f.ov=short(b)/32767);field(2,(f,b)=>f.rotation=short(b)/32768*Math.PI*2);field(1,(f,b)=>{f.fullbright=!!(b[0]&32);f.bump=b[0]&31;f.shiny=b[0]>>6;});
+ field(1,(f,b)=>{f.media=!!(b[0]&1);f.texgen=b[0]&6;});
+ field(1,(f,b)=>f.glow=b[0]/255);
+ field(16,(f,b)=>f.materialId=b.some(Boolean)?hex(b):null);
  }catch{/* preserve fields present in shorter legacy entries */}
  return faces;
 }
 const bytesEqual=(a,b)=>a===b||!!a&&!!b&&a.length===b.length&&a.every((v,i)=>v===b[i]);
 function color(data){try{const r=new Reader(data);r.take(16);let b;while((b=r.u8())!==0){while(b&128)b=r.u8();r.take(16);}return Array.from(r.take(4),v=>(255-v)/255);}catch{return [.8,.8,.8,1];}}
-function extra(data){
- if(!data.length)return {sculpt:false,meshId:null,sculptId:null,sculptType:0};
- try{const r=new Reader(data);let sculpt=false,meshId=null,sculptId=null,sculptType=0;
- for(let n=r.u8();n;n--){const k=r.u16(),b=r.bin(4);if((k===0x30||k===0x60)&&b.length>=17){sculpt=true;sculptType=b[16];if((sculptType&7)===5)meshId=hex(b.subarray(0,16));else if((sculptType&7)>=1&&(sculptType&7)<=4)sculptId=hex(b.subarray(0,16));}}
- return {sculpt,meshId,sculptId,sculptType};
+export function decodeExtraParams(data){
+ if(!data.length)return {sculpt:false,meshId:null,sculptId:null,sculptType:0,renderMaterials:{}};
+ try{const r=new Reader(data);let sculpt=false,meshId=null,sculptId=null,sculptType=0,renderMaterials={};
+ for(let n=r.u8();n;n--){const k=r.u16(),b=r.bin(4);if((k===0x30||k===0x60)&&b.length>=17){sculpt=true;sculptType=b[16];if((sculptType&7)===5)meshId=hex(b.subarray(0,16));else if((sculptType&7)>=1&&(sculptType&7)<=4)sculptId=hex(b.subarray(0,16));}else if(k===0x80&&b.length>=1&&b.length===1+17*b[0]){for(let i=0;i<b[0];i++){const j=1+i*17,id=b.subarray(j+1,j+17);if(b[j]<45&&id.some(Boolean))renderMaterials[b[j]]=hex(id);}}}
+ return {sculpt,meshId,sculptId,sculptType,renderMaterials};
  }catch{return {sculpt:true,meshId:null,sculptId:null,sculptType:0};}
 }
 function shape(r,compressed){const path=r.u8(),profile=compressed?null:r.u8(),begin=r.u16(),end=r.u16(),args=Array.from(r.take(11)),p=compressed?r.u8():profile;return {path,profile:p,begin,end,args,profileBegin:r.u16(),profileEnd:r.u16(),hollow:r.u16()};}
 const hex=bytes=>Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
 function full(r){const id=r.u32(),state=r.u8(),uuid=hex(r.take(16));r.take(4);const pcode=r.u8();r.take(2);const scale=r.vec(),motion=new Reader(r.bin(1));let pos,rot;const size=motion.b.length;
   if([60,76,124,140].includes(size)){if(size===76||size===140)motion.take(16);pos=motion.vec();motion.take(24);rot=quat(motion.vec());}
-  const parent=r.u32();r.u32();const form=shape(r,false),te=r.bin(2);r.bin(1);r.bin(2);r.bin(2);r.bin(1);r.take(4);r.bin(1);r.bin(1);const params=extra(r.bin(1));r.take(32+4+1+4+1+12+12);
+  const parent=r.u32();r.u32();const form=shape(r,false),te=r.bin(2);r.bin(1);r.bin(2);r.bin(2);r.bin(1);r.take(4);r.bin(1);r.bin(1);const params=decodeExtraParams(r.bin(1));r.take(32+4+1+4+1+12+12);
   return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),te,...params};
 }
 function compressed(data){const r=new Reader(data),uuid=hex(r.take(16));const id=r.u32(),pcode=r.u8(),state=r.u8();r.take(6);const scale=r.vec(),pos=r.vec(),rot=quat(r.vec()),flags=r.u32();r.take(16);
   if(flags&128)r.take(12);const parent=flags&32?r.u32():0;
   if(flags&2)r.take(1);else if(flags&1){r.u32();r.bin(4);}
   if(flags&4){r.str();r.take(4);}if(flags&512)r.str();if(flags&8)r.take(86);
-  const start=r.i;for(let n=r.u8();n;n--){r.u16();r.bin(4);}const params=extra(data.subarray(start,r.i));
+  const start=r.i;for(let n=r.u8();n;n--){r.u16();r.bin(4);}const params=decodeExtraParams(data.subarray(start,r.i));
   if(flags&16)r.take(25);if(flags&256)r.str();const form=shape(r,true),te=r.bin(4);
   return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),te,...params};
 }
 function terse(data){const r=new Reader(data),id=r.u32();r.u8();if(r.u8())r.take(16);const pos=r.vec();r.take(12);const rot=normalize(Array.from({length:4},()=>r.u16()/65535*2-1));return {id,pos,rot};}
-const sameObject=(a,b)=>a&&a.uuid===b.uuid&&a.state===b.state&&a.pcode===b.pcode&&a.parent===b.parent&&a.sculpt===b.sculpt&&a.meshId===b.meshId&&a.sculptId===b.sculptId&&a.sculptType===b.sculptType&&a.scale.every((v,i)=>v===b.scale[i])&&a.pos.every((v,i)=>Math.abs(v-b.pos[i])<.001)&&a.rot.every((v,i)=>Math.abs(v-b.rot[i])<.0001)&&JSON.stringify(a.form)===JSON.stringify(b.form)&&bytesEqual(a.te,b.te);
+const sameObject=(a,b)=>a&&a.uuid===b.uuid&&a.state===b.state&&a.pcode===b.pcode&&a.parent===b.parent&&a.sculpt===b.sculpt&&a.meshId===b.meshId&&a.sculptId===b.sculptId&&a.sculptType===b.sculptType&&JSON.stringify(a.renderMaterials)===JSON.stringify(b.renderMaterials)&&a.scale.every((v,i)=>v===b.scale[i])&&a.pos.every((v,i)=>Math.abs(v-b.pos[i])<.001)&&a.rot.every((v,i)=>Math.abs(v-b.rot[i])<.0001)&&JSON.stringify(a.form)===JSON.stringify(b.form)&&bytesEqual(a.te,b.te);
 const valid=v=>v?.every(n=>Number.isFinite(n)&&Math.abs(n)<100000);
 export class ObjectStore {
   constructor(){this.items=new Map();this.errors=0;this.limit=15000;}
@@ -114,13 +117,44 @@ function linearGeometry(s){
  }
  g.faceIndices=faces;if(linearCache.size>=512)linearCache.delete(linearCache.keys().next().value);linearCache.set(key,g);return g;
 }
+// Closed undeformed circular paths: profile swept around the protocol X axis.
+// Parameter semantics: LLPath::genNGon / LLProfile::generate, not mesh assets.
+const circularCache=new Map();
+export function circularGeometry(s){
+ const p=s.profile&15;
+ if(s.path!==32||s.begin||s.end||s.profileBegin||s.profileEnd||s.hollow||s.args.slice(2).some(Boolean)||![0,1,2,3,4,5].includes(p))return null;
+ const hx=(200-s.args[0])*.01,hy=(200-s.args[1])*.01;
+ if(hx<=0||hx>1||hy<=0||hy>1||p===5&&Math.abs(hy-1)>1e-6)return null;
+ const key=[p,hx,hy].join(':');if(circularCache.has(key))return circularCache.get(key);
+ const count=p===5?8:p===0?12:p===1?4:3,steps=16,r=p===1?Math.SQRT1_2:.5,offset=p===1?-.375:p===5?.5:0,span=p===5?.5:1;
+ const g=[],faces=[],uv=[];
+ const vertex=(i,j)=>{const a=2*Math.PI*(offset+span*i/count),t=2*Math.PI*j/steps;
+   const x=-r*Math.cos(a)*hx,y=.5*(1-hy)-r*Math.sin(a)*hy;
+   return [x,y*Math.cos(t),y*Math.sin(t)];
+ };
+ const tri=(a,b,c,face,ta,tb,tc)=>{g.push(a,b,c);faces.push(face);uv.push(ta,tb,tc);};
+ for(let i=0;i<count;i++)for(let j=0;j<steps;j++){
+   const a=vertex(i,j),b=vertex(i+1,j),c=vertex(i+1,j+1),d=vertex(i,j+1);
+   const smooth=p===0||p===5,u=smooth?i/count:0,v=smooth?(i+1)/count:1,t=j/steps,w=(j+1)/steps,face=smooth?0:i;
+   tri(a,b,c,face,[u,t],[v,t],[v,w]);tri(a,c,d,face,[u,t],[v,w],[u,w]);
+ }
+ g.faceIndices=faces;g.uv=uv;
+ if(circularCache.size>=128)circularCache.delete(circularCache.keys().next().value);circularCache.set(key,g);return g;
+}
+function shapeFamily(s){
+ if(!s)return 'unknown';
+ const path=s.path&240,p=s.profile&15;
+ if(path===32)return ['torus','tube','ring','ring','ring','sphere'][p]??'circular';
+ if(path===48)return 'circle2';if(path===128)return 'flexible';if(path===16)return 'linear';return 'path 0x'+path.toString(16);
+}
 function geometry(o){const s=o.form;if(o.sculpt||!s)return null;
  const profile=s.profile&15;
  if(!s.begin&&!s.end&&!s.profileBegin&&!s.profileEnd&&!s.hollow&&!s.args.slice(2).some(Boolean)){
    if(s.path===16&&s.args[0]===100&&s.args[1]===100)return profile===1?box:profile===0?cyl:profile===3?tri:null;
-   if(s.path===32&&profile===5)return ball;
+
  }
  if((s.path&240)===16)return linearGeometry(s);
+ if(s.path===32)return circularGeometry(s);
  return null;
 }
 export function mapEntities(store){const out=[];for(const o of store.items.values()){if(o.pcode!==9&&o.pcode!==47||o.state&&o.pcode===9)continue;const t=world(o,store.items);if(t)out.push({id:o.id,uuid:o.uuid,pos:t.pos,pcode:o.pcode,sculpt:o.sculpt});}return out;}
@@ -141,7 +175,7 @@ export function buildObjects(store,width,height,{bounds=true,markers=true,agent=
 // Render batches grouped by actual face texture; mesh LODs are decoded by
 // assets.mjs. Unsupported parametric shapes keep the explicit bounds option.
 export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),limit=240000}={}){
- const groups=new Map(),alphaGroups=new Set();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
+ const groups=new Map(),alphaGroups=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
  const order=[];
  for(const o of store.items.values()){
    const t=world(o,store.items);if(!t)continue;
@@ -194,11 +228,11 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     if(!sculptGeometry.has(key)){try{if(sculptGeometry.size>=1024)sculptGeometry.delete(sculptGeometry.keys().next().value);sculptGeometry.set(key,sculptMesh(image,o.sculptType,detail));}catch{sculptGeometry.set(key,null);}}
     loaded=sculptGeometry.get(key);
    }
-   for(const id of new Set((o.faces??[]).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);
+   for(const id of new Set((o.faces??[]).slice(0,1).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);
   }
-  if(o.meshId&&!meshes.has(o.meshId)){request('mesh',o.meshId,priority-5);for(const id of new Set((o.faces??[]).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);}
+  if(o.meshId&&!meshes.has(o.meshId)){request('mesh',o.meshId,priority-5);for(const id of new Set((o.faces??[]).slice(0,8).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);}
   let geom=av?ball:primitive,proxy=false;
-  if(!loaded&&!geom){if(o.meshId){if(meshes.has(o.meshId))meshUnavailable++;else meshWaiting++;}else if(o.sculpt)sculptBounds++;else shapeBounds++;if(!bounds){skipped++;continue;}if(o.faces?.length&&o.faces.every(f=>f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')){skipped++;continue;}geom=box;proxy=true;}
+  if(!loaded&&!geom){if(o.meshId){if(meshes.has(o.meshId))meshUnavailable++;else meshWaiting++;}else if(o.sculpt)sculptBounds++;else {shapeBounds++;const k=shapeFamily(o.form);unsupportedShapes[k]=(unsupportedShapes[k]??0)+1;}if(!bounds){skipped++;continue;}if(o.faces?.length&&o.faces.every(f=>f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')){skipped++;continue;}geom=box;proxy=true;}
   const pieces=[];
   if(loaded){for(let i=0;i<loaded.faces.length;i++){const face=loaded.faces[i];if(face)pieces.push({face:i,mesh:face});}}
   else if(geom){
@@ -206,7 +240,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    const n=geom===box?4:geom===cyl?16:geom===tri?3:0;
    for(let i=0;i<geom.length;i+=3){let face=0;
      if(geom.faceIndices)face=geom.faceIndices[i/3];else if(n){const k=Math.floor(i/12),part=i%12;face=part===6?(geom===cyl?2:n+1):part===9?0:geom===cyl?1:k+1;}
-     pieces.push({face,verts:geom.slice(i,i+3)});
+     pieces.push({face,verts:geom.slice(i,i+3),uv:geom.uv?.slice(i,i+3)});
    }
   }
   const total=pieces.reduce((sum,piece)=>sum+(piece.mesh?.indices.length??3)/3,0);
@@ -216,7 +250,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   const [rx,ry,rz]=[rotate(t.rot,[scale[0],0,0]),rotate(t.rot,[0,scale[1],0]),rotate(t.rot,[0,0,scale[2]])];
   const ox=t.pos[0]-(width-1)/2,oy=t.pos[2],oz=(height-1)/2-t.pos[1];
   const getWorld=([x,y,z])=>[ox+rx[0]*x+ry[0]*y+rz[0]*z,oy+rx[2]*x+ry[2]*y+rz[2]*z,oz-rx[1]*x-ry[1]*y-rz[1]*z];
-  let drawn=false;
+  let drawn=false,hasSolid=false,hasTexture=false;const specialSeen=new Set();
   for(const piece of pieces){
    const f=av||proxy?{...white,color:av?(o.uuid===agent?[.91,.73,.38,1]:[.27,.8,.69,1]):[.47,.53,.6,Math.min(.18,o.rgba?.[3]??1)]}:(o.faces?.[piece.face]??{...white,color:o.rgba??white.color});
    if(f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')continue;
@@ -226,7 +260,13 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    const n=indices?.length??3;
 
    let arr=groups.get(id);if(!arr){if(groups.size>=1024){materialDeferred++;continue;}arr=[];groups.set(id,arr);}
+   if(id)hasTexture=true;else hasSolid=true;
+   if(!av&&!proxy){if(f.materialId)legacyMaterials.add(f.materialId);const pbr=o.renderMaterials?.[piece.face];if(pbr)pbrMaterials.add(pbr);if((f.bump||f.shiny||f.glow||f.texgen)&&!specialSeen.has(piece.face)){specialSeen.add(piece.face);specialFaces++;}}
    const co=Math.cos(f.rotation),si=Math.sin(f.rotation),[red,green,blue,opacity]=f.color;
+   // TextureEntry color is a display-space tint. Convert before lighting
+   // and multiplication by the sampled linear sRGB texture.
+   const linear=v=>v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);
+   const lr=linear(red),lg=linear(green),lb=linear(blue);
    for(let j=0;j<n;j+=3){
     const i0=indices?indices[j]:0,i1=indices?indices[j+1]:1,i2=indices?indices[j+2]:2;
     const vertex=k=>[positions[k*3],positions[k*3+1],positions[k*3+2]];
@@ -241,15 +281,15 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     }
     const ids=[i0,i1,i2],points=[a,b,c];
     for(let k=0;k<3;k++){
-      const p=local[k],id=ids[k],w=points[k],x=uv?uv[id*2]-.5:axis===0?p[1]:p[0],y=uv?uv[id*2+1]-.5:axis===2?p[1]:p[2];
-      arr.push(w[0],w[1],w[2],red*shade,green*shade,blue*shade,opacity,(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov));
+      const p=local[k],id=ids[k],w=points[k],x=piece.uv?piece.uv[k][0]-.5:uv?uv[id*2]-.5:axis===0?p[1]:p[0],y=piece.uv?piece.uv[k][1]-.5:uv?uv[id*2+1]-.5:axis===2?p[1]:p[2];
+      arr.push(w[0],w[1],w[2],lr*shade,lg*shade,lb*shade,opacity,(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov));
     }
     triangles++;drawn=true;
    }
   }
-  if(drawn){rendered++;if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
+  if(drawn){rendered++;if(!av&&!proxy){if(hasTexture&&hasSolid)mixedObjects++;else if(hasTexture)texturedObjects++;else if(hasSolid)solidObjects++;}if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
  }
- return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
+ return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }
 
 

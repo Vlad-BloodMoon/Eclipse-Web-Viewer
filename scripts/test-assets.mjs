@@ -108,3 +108,28 @@ const hollowResult=buildTexturedObjects(hollowStore,256,256,{bounds:false});
 assert.equal(hollowResult.primCount,1);assert.equal(hollowResult.proxies,0);assert(hollowResult.triangles>16);assert(hollowResult.batches.every(b=>b.vertices.every(Number.isFinite)));
 console.log('Mesh LOD fallback, budget priority, complete-object budget and hollow/profile-cut straight prim fixtures passed');
 }
+
+{
+ const {texturePlan,mipBytes,TEXTURE_CAPACITY,TEXTURE_BUDGET}=await import('../web/texture-budget.mjs');
+ let used=0;for(let i=0;i<TEXTURE_CAPACITY;i++){const p=texturePlan(2048,1024,{used,count:i,priority:i%100});assert(p,'reserve must admit all resident slots');assert(p.w>=128);assert.equal(p.w,p.h*2);assert.equal(p.bytes,mipBytes(p.w,p.h));used+=p.bytes;assert(used<=TEXTURE_BUDGET);}
+ assert.equal(texturePlan(1024,1024,{used,count:TEXTURE_CAPACITY}),null);
+ const small=texturePlan(32,16);assert.equal(small.reduced,false);
+ console.log('Texture memory reserve: 1536 textures with complete mip chains within 256 MiB');
+}
+{
+ const {textureFaces,circularGeometry,decodeExtraParams}=await import('../web/objects.mjs');
+ const field=b=>Buffer.concat([b,Buffer.from([0])]);
+ const scale=Buffer.alloc(4);scale.writeFloatLE(1);
+ const material=Buffer.alloc(16,0xab),change=Buffer.alloc(16,0xcd);
+ const packet=Buffer.concat([field(Buffer.alloc(16)),field(Buffer.from([0,255,255,0])),field(scale),field(scale),field(Buffer.alloc(2)),field(Buffer.alloc(2)),field(Buffer.alloc(2)),field(Buffer.from([0xe5])),field(Buffer.from([3])),field(Buffer.from([128])),material,Buffer.from([2]),change]);
+ const decoded=textureFaces(packet);
+ assert.deepEqual(decoded[0].color,[1,0,0,1]);assert.equal(decoded[0].bump,5);assert.equal(decoded[0].shiny,3);assert.equal(decoded[0].fullbright,true);assert.equal(decoded[0].texgen,2);assert.equal(decoded[0].media,true);assert.equal(decoded[0].glow,128/255);assert.equal(decoded[0].materialId,material.toString('hex'));assert.equal(decoded[1].materialId,change.toString('hex'));
+ const form={path:32,profile:0,begin:0,end:0,args:[100,175,0,0,0,0,0,0,0,0,0],profileBegin:0,profileEnd:0,hollow:0};
+ for(const profile of [0,1,3,5]){const g=circularGeometry({...form,profile,args:profile===5?[100,100,0,0,0,0,0,0,0,0,0]:form.args});assert(g.length>0);assert.equal(g.length,g.uv.length);assert.equal(g.length/3,g.faceIndices.length);assert(g.flat().every(Number.isFinite));}
+ assert.equal(circularGeometry({...form,hollow:10000}),null);
+ const extra=Buffer.concat([Buffer.from([1,0x80,0,18,0,0,0,1,2]),material]);assert.equal(decodeExtraParams(extra).renderMaterials[2],material.toString('hex'));
+ const circularStore=new ObjectStore();circularStore.items.set(1,{id:1,pcode:9,state:0,scale:[2,2,2],pos:[100,100,25],rot:[0,0,0,1],parent:0,form,faces:decoded,renderMaterials:{0:change.toString('hex')}});
+ const scene=buildTexturedObjects(circularStore,256,256,{bounds:false});assert.equal(scene.primCount,1);assert.equal(scene.solidObjects,1);assert.equal(scene.pbrMaterialCount,1);assert.equal(scene.legacyMaterialCount,1);assert.equal(scene.specialFaces,1);
+ circularStore.items.get(1).form={...form,hollow:10000};const unsupported=buildTexturedObjects(circularStore,256,256,{bounds:false});assert.equal(unsupported.unsupportedShapes.torus,1);
+ console.log('TextureEntry material fields and basic circular-path profile geometry passed');
+}

@@ -202,11 +202,11 @@ class Assets:
         self.config=config; self.seed=seed; self.caps={}; self.ready=False; self.lock=threading.Lock()
         self.slots=threading.BoundedSemaphore(CONCURRENT_ASSETS); self.cache=collections.OrderedDict(); self.bytes=0
         self.disk=DiskCache(config.asset_cache,config.login_uri+"|"+str(agent)) if agent and getattr(config,"asset_cache",None) else None
-        self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0; self.attempts=0; self.fetch_errors=0; self.decode_count=0; self.decoding=0; self.busy=0; self.error_types=collections.Counter()
+        self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0; self.attempts=0; self.fetch_errors=0; self.decode_count=0; self.decoding=0; self.busy=0; self.error_types=collections.Counter();self.fallback_attempts=0;self.fallback_recovered=0
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
     def metrics(self):
         with self.lock:
-            return dict(attempts=self.attempts,errors=self.fetch_errors,downloads=self.downloads,transferMs=round(1000*self.transfer_seconds/max(1,self.downloads)),decodeMs=round(1000*self.decode_seconds/max(1,self.decode_count)),decoding=self.decoding,busy=self.busy,downloadBytes=self.download_bytes,errorTypes=dict(self.error_types))
+            return dict(attempts=self.attempts,errors=self.fetch_errors,downloads=self.downloads,transferMs=round(1000*self.transfer_seconds/max(1,self.downloads)),decodeMs=round(1000*self.decode_seconds/max(1,self.decode_count)),decoding=self.decoding,busy=self.busy,downloadBytes=self.download_bytes,errorTypes=dict(self.error_types),fallbackAttempts=self.fallback_attempts,fallbackRecovered=self.fallback_recovered)
     def negotiate(self):
         if not self.seed: raise AssetError('Grid returned no seed capability.')
         url=checked_url(self.config,self.seed)
@@ -241,6 +241,8 @@ class Assets:
                 self.cache.move_to_end(key); return self.cache[key]
             if not self.ready: raise AssetError('CAPS not ready.')
             cap=(self.caps.get('GetTexture') if kind in ('texture','sculpt') else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
+            alternate=self.caps.get('ViewerAsset')
+        if alternate==cap: alternate=None
         if not cap: raise AssetError('Grid did not grant this asset capability.')
         cached=self.disk.get(*key) if self.disk else None
         if cached is not None:
@@ -250,13 +252,24 @@ class Assets:
             with self.lock:self.busy+=1
             raise AssetBusy('Asset loader busy.')
         try:
-            url=urllib.parse.urlsplit(cap)
-            query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
-            query.append(('texture_id' if kind in ('texture','sculpt') else 'mesh_id',str(ident)))
-            target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
-            with self.lock: self.attempts+=1
+            def download(endpoint):
+                url=urllib.parse.urlsplit(endpoint)
+                query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
+                query.append(('texture_id' if kind in ('texture','sculpt') else 'mesh_id',str(ident)))
+                target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
+                with self.lock: self.attempts+=1
+                return bounded_asset_get(self.config,target)
             start=time.monotonic()
-            raw=bounded_asset_get(self.config,target)
+            try:
+                raw=download(cap)
+            except urllib.error.HTTPError as exc:
+                if exc.code!=404 or not alternate: raise
+                # A separately advertised ViewerAsset route may differ from
+                # GetTexture/GetMesh2. Do not retry denied or missing routes
+                # indefinitely; preserve the same allowlist and concurrency.
+                with self.lock: self.fallback_attempts+=1
+                raw=download(alternate)
+                with self.lock: self.fallback_recovered+=1
             transferred=time.monotonic()
             with self.lock:
                 self.downloads+=1; self.transfer_seconds+=transferred-start; self.download_bytes+=len(raw); self.decoding+=int(kind in ('texture','sculpt'))
