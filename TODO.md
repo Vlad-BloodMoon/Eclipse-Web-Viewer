@@ -1,6 +1,6 @@
 # TODO — Eclipse Web Viewer
 
-**Dernière mise à jour : 28 décembre 2026 — World Alpha 12 (build en attente).**  
+**Dernière mise à jour : 28 décembre 2026 — World Alpha 12.**  
 **Ce fichier est la source de vérité pour reprendre le développement dans chaque nouveau chat.**
 
 ## 1. Objectif et ordre des phases
@@ -27,10 +27,10 @@ Firestorm est la référence fonctionnelle et ergonomique. Exploiter les sources
 | Élément | Information |
 |---|---|
 | Dépôt | [Vlad-BloodMoon/Eclipse-Web-Viewer](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer), branche `main` |
-| Dernière version exécutable | World Alpha 11, commit [a474040](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/a4740407bd54ccb96c5b7dfb03f5c44f7113d151) |
-| Windows | [Build #52303624064](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52303624064#artifacts), compilation réussie, artifact Eclipse-Gateway-Windows-x64 |
-| Tests CI | [Run #52303624134](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52303624134), succès |
-| Publication Pages | [Run #52303624026](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52303624026), succès ; démo hors ligne |
+| Dernière version exécutable | World Alpha 12, commit [ba1f9ff](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/ba1f9ff30207cf409a37f3e1735a9c6c540ed4bf) |
+| Windows | [Build #52308923570](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52308923570#artifacts), succès, artifact Eclipse-Gateway-Windows-x64 |
+| Tests CI | [Run #52308923517](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52308923517), succès |
+| Publication Pages | [Run #52308923637](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52308923637), succès ; démo hors ligne |
 | Test utilisateur | Alpha 10 validée partiellement en live : amélioration nette à proximité, chargement presque instantané avec cache chaud, sculpties déformées et lointain incomplet, mer/ciel insuffisants. Alpha 11 testée à froid : proximité presque instantanée, mais textures manquantes et forte différence de rendu (voir ci-dessous). |
 | Scène de référence | Sandbox_BM (256 × 256 m), comparaison même avatar, position et caméra dans Firestorm et Eclipse |
 | Dernière référence observée | Firestorm 7.2.2.79439 sur la capture du mainteneur ; ce n'est pas nécessairement la version amont la plus récente |
@@ -45,7 +45,7 @@ Firestorm est la référence fonctionnelle et ergonomique. Exploiter les sources
 
 **Retour terrain Alpha 11, cache disque désactivé (28/12/2026)** : 3241 dessinés, 1959 prims, 198/198 meshes (195 LOD réduits), 1083 sculpties, 0 bounds, 2345 prims complexes non pris en charge, 513 textures, 39 meshes, 273 sculpt maps, 0 pending/hits, 912 transferts/956 tentatives, 42,8 MiB, 46 erreurs, HTTP 257 ms, décodage 64 ms, worker 270 ms, GPU upload 0 ms. 84 refus de budget texture local et 43 HTTP 404 texture ; mer/horizon présents mais ciel EEP approximatif. Les prims de couleur unie ne sont pas forcément des textures manquantes. La caméra diffère sur les captures.
 
-**Alpha 12 (code, validation live en attente)** : allocation GPU avec réserve basse résolution, mipmaps, filtrage anisotrope, distinction des objets colorés/texturés/mixtes et textures réellement manquantes, seconde route CAPS explicitement accordée au plus une fois après 404. Lecture des paramètres TextureEntry (bump/shiny/texgen/glow/matériaux legacy), ExtraParams 0x80 (UUID matériaux PBR par face, sans rendu PBR), premières extrusions circulaires fermées simples, diagnostic des familles non supportées. Documentation des sources [Firestorm et LibreMetaverse](docs/RENDERING-REFERENCES.md). Tests synthétiques Node et 14 tests Python réussis ; validation WebGPU/Windows et visuelle en attente. Aucun nouveau service grille, concurrence inchangée.
+**Alpha 12 (code, validation live en attente)** : allocation GPU avec réserve basse résolution, mipmaps, filtrage anisotrope, distinction des objets colorés/texturés/mixtes et textures réellement manquantes, seconde route CAPS explicitement accordée au plus une fois après 404. Lecture des paramètres TextureEntry (bump/shiny/texgen/glow/matériaux legacy), ExtraParams 0x80 (UUID matériaux PBR par face, sans rendu PBR), premières extrusions circulaires fermées simples, diagnostic des familles non supportées. Documentation des sources [Firestorm et LibreMetaverse](docs/RENDERING-REFERENCES.md). Tests synthétiques Node et 14 tests Python réussis ; CI, Windows et Pages réussis ; validation WebGPU réelle et visuelle en attente. Aucun nouveau service grille, concurrence inchangée.
 
 ## 3. Statuts et méthode
 
@@ -194,6 +194,6 @@ Format d'entrée : date | upstream/version/commit | changement | pertinence Open
 | 28/12/2026 Alpha 10 | LODs, budget géométrie, creux/coupes, optimisation, diagnostic bounds — commit 1d0690c | CI, Windows, Pages OK ; live partiel confirmé, voir compteurs ci-dessus | Sculpties, lointain, mer/EEP, test froid |
 | 28/12/2026 Alpha 11 | Horizon marin, snapshot environnement, qualité/LOD/sculpt, diagnostic erreurs, veille LibreMetaverse | 13 tests Python + Node et syntaxe OK ; CI, Windows et Pages réussis ; rendu WebGPU live à vérifier | Test froid, GEO-04 via LibreMetaverse et Firestorm |
 
-| 28/12/2026 Alpha 12 | Texture budget, mipmaps, diagnostics matériaux et formes, formes circulaires simples, références amont | Node + 14 tests Python OK ; Windows et live à confirmer | W12 à froid, moteur complet de prims et matériaux |
+| 28/12/2026 Alpha 12 | Texture budget, mipmaps, diagnostics matériaux et formes, formes circulaires simples, références amont | Node + 14 tests Python OK ; CI/Windows/Pages OK, artifact vérifié ; live à confirmer | Alpha 12 à froid, moteur complet de prims et matériaux |
 
 **Règle de fin de session :** mettre à jour ce journal et la checklist dans le même dépôt. Les prochains chats ne doivent pas dépendre de la mémoire de conversation.
