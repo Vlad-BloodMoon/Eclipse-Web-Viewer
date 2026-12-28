@@ -21,7 +21,11 @@ async function start() {
   if (!result.ok) throw new Error('WebAssembly module missing. Build the project first.');
   const { instance } = await WebAssembly.instantiate(await result.arrayBuffer());
   const core = instance.exports;
-  let count=0, buffer, span=64;
+  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null;
+  const makeBuffer=(vertices)=>{if(!vertices.length)return null;const b=device.createBuffer({size:vertices.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});device.queue.writeBuffer(b,0,vertices);return b;};
+  function uploadObjects(result){objectBuffer?.destroy();objectBuffer=makeBuffer(result.vertices);objectCount=result.vertices.length/6;document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped'+(result.errors?' · '+result.errors+' decode errors':'');invalidate();}
+  function setWater(w,h,y){waterBuffer?.destroy();waterBuffer=null;waterCount=0;if(!Number.isFinite(y))return;const a=(w-1)/2,b=(h-1)/2,c=[.12,.43,.58],p=[[-a,y,-b],[a,y,-b],[a,y,b],[-a,y,b]];waterBuffer=makeBuffer(new Float32Array([0,1,2,0,2,3].flatMap(i=>[...p[i],...c])));waterCount=6;invalidate();}
+  function focusPosition(pos,w,h){liveHome={distance:18,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;initial();invalidate();}
   const input=document.querySelector('#file');
   const widthInput=document.querySelector('#region-width');
   const sampleButton=document.querySelector('#sample');
@@ -32,7 +36,7 @@ async function start() {
     buffer?.destroy();
     buffer=next; count=data.count;
     span=Math.max(data.width,data.height,data.max-data.min);
-    home={distance:span*1.65,target:[0,(data.min+data.max)/2,0]};
+    home=liveHome||{distance:span*1.65,target:[0,(data.min+data.max)/2,0]};
     if(reframe)initial();
     document.querySelector('#source').textContent=source;
     document.querySelector('#region').textContent=data.width+' × '+data.height+' m';
@@ -40,6 +44,7 @@ async function start() {
     document.querySelector('#elevation').textContent=data.min.toFixed(1)+' to '+data.max.toFixed(1)+' m';
   }
   function showFixture() {
+    liveHome=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
     if (!core.scene_load_fixture()) throw Error('Protocol fixture decode failed.');
     uploadScene('Synthetic LayerData protocol fixture');
     status.textContent='Terrain decoded in the browser. Open an R32 file to view your own region.';
@@ -61,15 +66,21 @@ async function start() {
       return out;
     }
     @fragment fn fs(in: VertexOutput) -> @location(0) vec4<f32> { return vec4<f32>(in.color, 1.0); }
+    @fragment fn water(in: VertexOutput) -> @location(0) vec4<f32> { return vec4<f32>(in.color, 0.62); }
   `});
+  const cameraLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX,buffer:{type:'uniform'}}]});
+  const worldLayout=device.createPipelineLayout({bindGroupLayouts:[cameraLayout]});
   const pipeline = await device.createRenderPipelineAsync({
-    layout:'auto',
+    layout:worldLayout,
     vertex:{module:shader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},
     fragment:{module:shader,entryPoint:'fs',targets:[{format}]},
     primitive:{topology:'triangle-list'},
     depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}
   });
-  const binding = device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:uniforms}}]});
+  const binding = device.createBindGroup({layout:cameraLayout,entries:[{binding:0,resource:{buffer:uniforms}}]});
+  const waterPipeline=await device.createRenderPipelineAsync({layout:worldLayout,vertex:{module:shader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},fragment:{module:shader,entryPoint:'water',targets:[{format,blend:{color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}}}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}});
+  const skyShader=device.createShaderModule({code:`@vertex fn vs(@builtin(vertex_index) n:u32)->@builtin(position) vec4f {let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[n],0.99999,1);}@fragment fn fs(@builtin(position) p:vec4f)->@location(0) vec4f {let t=clamp(p.y/900.0,0.0,1.0);return vec4f(mix(vec3f(.30,.53,.76),vec3f(.72,.83,.88),t),1);}`});
+  const skyPipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:skyShader,entryPoint:'vs'},fragment:{module:skyShader,entryPoint:'fs',targets:[{format}]},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'always'}});
   let depth, width=0, height=0;
   let scheduled=false;
   function draw() {
@@ -90,7 +101,11 @@ async function start() {
       colorAttachments:[{view:context.getCurrentTexture().createView(),clearValue:{r:0.075,g:0.105,b:0.16,a:1},loadOp:'clear',storeOp:'store'}],
       depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}
     });
-    if(buffer&&count){pass.setPipeline(pipeline); pass.setBindGroup(0,binding); pass.setVertexBuffer(0,buffer); pass.draw(count);} pass.end();
+    pass.setPipeline(skyPipeline);pass.draw(3);
+    pass.setPipeline(pipeline);pass.setBindGroup(0,binding);
+    if(buffer&&count){pass.setVertexBuffer(0,buffer);pass.draw(count);}
+    if(objectBuffer&&objectCount){pass.setVertexBuffer(0,objectBuffer);pass.draw(objectCount);}
+    if(waterBuffer&&waterCount&&document.querySelector('#water-visible').checked){pass.setPipeline(waterPipeline);pass.setBindGroup(0,binding);pass.setVertexBuffer(0,waterBuffer);pass.draw(waterCount);}pass.end();
     device.queue.submit([encoder.finish()]);
   }
   function invalidate(){ if (!scheduled && alive) {scheduled=true;requestAnimationFrame(draw);} }
@@ -101,6 +116,10 @@ async function start() {
   for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,e=>{if(pointer===e.pointerId)pointer=null;});
   canvas.addEventListener('wheel',e=>{e.preventDefault();camera.distance=Math.max(3,Math.min(span*6,camera.distance*Math.exp(e.deltaY*0.001)));invalidate();},{passive:false});
   canvas.addEventListener('keydown',e=>{const step=Math.max(0.4,camera.distance*0.025);const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
+  document.querySelector('#water-visible').addEventListener('change',invalidate);
+  document.querySelector('#overview').addEventListener('click',()=>{camera.target=[0,20,0];camera.distance=span*1.5;invalidate();});
+  document.querySelector('#toggle-inspector').addEventListener('click',()=>{const p=document.querySelector('aside');p.hidden=!p.hidden;document.querySelector('#toggle-inspector').setAttribute('aria-expanded',String(!p.hidden));invalidate();});
+  document.querySelector('#toggle-chat').addEventListener('click',()=>{const p=document.querySelector('#chat');p.hidden=!p.hidden;document.querySelector('#toggle-chat').setAttribute('aria-expanded',String(!p.hidden));invalidate();});
   reset.addEventListener('click',()=>{initial();invalidate();});
   document.querySelector('#gpu').textContent='WebGPU · local GPU';
   input.disabled=false;
@@ -114,6 +133,7 @@ async function start() {
       status.textContent='Decoding local terrain…';
       const bytes=await file.arrayBuffer();
       if(!alive)return;
+      liveHome=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
       loadTerrain(core,bytes,width,height);
       uploadScene(file.name);
       status.textContent='Local R32 terrain loaded. No file was uploaded.';
@@ -124,6 +144,6 @@ async function start() {
   sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
   invalidate();
-  activateLive(core,{uploadScene,invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){buffer?.destroy();buffer=null;count=0;document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
+  activateLive(core,{uploadScene,uploadObjects,setWater,focusPosition,invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});

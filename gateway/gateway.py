@@ -5,8 +5,8 @@ import lludp as udp
 
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
-MAX_EVENTS=1024
-VERSION='terrain-alpha-1'
+MAX_EVENTS=4096
+VERSION='world-alpha-2'
 
 class GatewayError(Exception): pass
 
@@ -69,6 +69,7 @@ class Session:
         self.thread=None; self.closed=False
         self.seq=0; self.pending={}; self.seen=collections.OrderedDict()
         self.started=time.monotonic(); self.last_rx=self.started; self.last_update=0.
+        self.chat=collections.deque(maxlen=8); self.cache_misses=collections.OrderedDict(); self.last_cache=0.; self.last_chat=0.
         self.handshake=False; self.movement=False; self.position=(self.width/2.,self.height/2.,25.)
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.sock.connect(self.address); self.sock.settimeout(.2)
@@ -131,10 +132,19 @@ class Session:
             pos=struct.unpack_from('<3f',body,32)
             if all(math.isfinite(v) for v in pos): self.position=pos
             self.event('status',message='Agent movement confirmed by simulator.')
+            self.event('position',position=list(self.position))
         elif msg==udp.LAYER_DATA:
             layer=udp.terrain_body(body)
             if layer:
                 self.event('terrain',layer=layer[0],data=base64.b64encode(layer[1]).decode('ascii'))
+        elif msg in udp.OBJECT_MESSAGES:
+            self.event('objects',messageId=msg[1],data=base64.b64encode(body).decode('ascii'))
+        elif msg==udp.OBJECT_CACHED:
+            for id in udp.cached_ids(body):
+                if len(self.cache_misses)<15000: self.cache_misses[id]=None
+        elif msg==udp.CHAT_FROM_SIM:
+            chat=udp.chat_message(body)
+            if chat: self.event('chat',**chat)
         elif msg==udp.LOGOUT_REPLY:
             self.stop.set()
 
@@ -158,6 +168,15 @@ class Session:
                 if self.handshake and now-self.last_update>=2.:
                     self.send(udp.AGENT_UPDATE,udp.agent_update(self.agent,self.session,self.position),zero=True)
                     self.last_update=now
+                if self.handshake and self.cache_misses and now-self.last_cache>=.25 and len(self.pending)<64:
+                    ids=[self.cache_misses.popitem(last=False)[0] for _ in range(min(32,len(self.cache_misses)))]
+                    self.send(udp.REQUEST_OBJECTS,udp.request_objects(self.agent,self.session,ids),True,True)
+                    self.last_cache=now
+                with self.lock:
+                    chat=self.chat.popleft() if self.chat and now-self.last_chat>=1. else None
+                if chat is not None and self.handshake:
+                    self.send(udp.CHAT_FROM_VIEWER,udp.send_chat(self.agent,self.session,chat),True,True)
+                    self.last_chat=now
                 try: packet=self.sock.recv(8192)
                 except socket.timeout: continue
                 self.receive(packet)
@@ -221,6 +240,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
             session.stop.set(); self.reply(200,{'ok':True}); return
+        if self.path=='/api/chat':
+            session=self.authorized()
+            if not session or session.closed or not session.handshake: self.reply(401,{'error':'No connected session.'}); return
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=4096 or self.headers.get_content_type()!='application/json': raise ValueError()
+                message=json.loads(self.rfile.read(n))['message']
+                if not isinstance(message,str) or not message.strip() or '\0' in message or len(message.encode('utf-8'))>1023: raise ValueError()
+            except (ValueError,TypeError,KeyError,UnicodeError): self.reply(400,{'error':'Invalid chat message.'}); return
+            with session.lock:
+                if len(session.chat)>=8: self.reply(429,{'error':'Chat queue full.'}); return
+                session.chat.append(message)
+            self.reply(200,{'ok':True}); return
         if self.path!='/api/login': self.reply(404,{'error':'Unknown endpoint.'}); return
         try:
             n=int(self.headers.get('Content-Length','0'))
@@ -239,7 +271,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except OSError: self.reply(502,{'error':'Unable to open simulator UDP circuit.'})
 
 def parse_config(argv=None):
-    parser=argparse.ArgumentParser(description='Local Eclipse terrain gateway')
+    parser=argparse.ArgumentParser(description='Local Eclipse world gateway')
     parser.add_argument('--login-uri',required=True)
     parser.add_argument('--sim-ip',action='append',required=True)
     parser.add_argument('--port-range',action='append',default=None,help='Allowed UDP range; default 8000-8100 and 9000-9100')

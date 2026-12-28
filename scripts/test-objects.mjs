@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {ObjectStore,buildObjects} from '../web/objects.mjs';
+const u8=n=>Buffer.from([n]),u16=n=>{const b=Buffer.alloc(2);b.writeUInt16LE(n);return b;},u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;},vec=(...v)=>{const b=Buffer.alloc(4*v.length);v.forEach((n,i)=>b.writeFloatLE(n,i*4));return b;},cat=(...a)=>Buffer.concat(a),bin=(b,n)=>cat(n===1?u8(b.length):n===2?u16(b.length):u32(b.length),b);
+const head=cat(Buffer.alloc(10),u8(1));
+const args=Buffer.from([100,100,0,0,0,0,0,0,0,0,0]),te=cat(Buffer.alloc(17),Buffer.from([0,255,255,0]));
+const full=(id,parent=0)=>cat(u32(id),u8(0),Buffer.alloc(20),Buffer.from([9,0,0]),vec(2,2,2),bin(cat(vec(10,20,25),Buffer.alloc(48)),1),u32(parent),u32(0),Buffer.from([16,1]),u16(0),u16(0),args,Buffer.alloc(6),bin(te,2),Buffer.alloc(1+2+2+1+4+1+1),bin(u8(0),1),Buffer.alloc(66));
+const compressed=(id,parent=0)=>cat(Buffer.alloc(16),u32(id),Buffer.from([9,0]),Buffer.alloc(6),vec(2,2,2),vec(2,0,0),vec(0,0,0),u32(parent?32:0),Buffer.alloc(16),parent?u32(parent):Buffer.alloc(0),u8(0),u8(16),u16(0),u16(0),args,u8(1),Buffer.alloc(6),bin(te,4));
+const s=new ObjectStore();
+assert(s.apply(12,cat(head,full(1))));
+assert(s.apply(13,cat(head,u32(0),bin(compressed(2,1),2))));
+assert.equal(s.items.size,2);assert.equal(s.errors,0);
+const b=buildObjects(s,256,256);assert.equal(b.rendered,2);assert.equal(b.proxies,0);assert(b.vertices.length>0);assert(b.vertices.every(Number.isFinite));
+assert.equal(Math.max(...Array.from(b.vertices).filter((_,i)=>i%6===0)),-114.5);
+const terse=cat(u32(1),u8(0),u8(0),vec(20,30,40),Buffer.alloc(12),u16(32768),u16(32768),u16(32768),u16(65535),Buffer.alloc(6));
+assert(s.apply(15,cat(head,bin(terse,1),u16(0))));assert.equal(s.items.get(1).pos[0],20);
+assert(s.apply(16,cat(u8(1),u32(1))));assert.equal(s.items.size,0);
+assert(!s.apply(12,head));assert.equal(s.errors,1);
+console.log('Full, compressed, terse, linked geometry, kill and malformed packet tests passed');

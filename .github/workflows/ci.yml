@@ -23,6 +23,7 @@ jobs:
         run: |
           node --check web/viewer.mjs
           node --check web/live.mjs
+          node scripts/test-objects.mjs
           node scripts/test-math.mjs
       - name: Build static web viewer
         run: bash scripts/build.sh

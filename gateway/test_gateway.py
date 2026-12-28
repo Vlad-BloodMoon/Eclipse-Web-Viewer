@@ -27,6 +27,16 @@ class Tests(unittest.TestCase):
         for bad in [b'',b'\x80'+b'\0'*6,bytes([udp.ACK])+b'\0'*5+b'\xff',b'\x80'+b'\0'*5+b'\0'*600]:
             with self.assertRaises(ValueError):udp.parse(bad)
 
+    def test_world_messages(self):
+        agent,session=uuid.uuid4(),uuid.uuid4()
+        self.assertEqual(udp.cached_ids(b'\0'*10+b'\x01'+struct.pack('<III',7,2,0)),[7])
+        self.assertEqual(udp.request_objects(agent,session,[7]),agent.bytes+session.bytes+b'\x01\0'+struct.pack('<I',7))
+        name=b'Resident\0'; message=b'Hello\0'
+        payload=bytes([len(name)])+name+agent.bytes+agent.bytes+bytes([1,1,1])+b'\0'*12+struct.pack('<H',len(message))+message
+        self.assertEqual(udp.chat_message(payload),{'name':'Resident','message':'Hello'})
+        self.assertEqual(udp.send_chat(agent,session,'Hello'),agent.bytes+session.bytes+struct.pack('<H',6)+message+struct.pack('<Bi',1,0))
+        self.assertIsNone(udp.chat_message(payload[:-1]))
+
     def test_real_http_xmlrpc_udp_and_logout(self):
         agent,session=uuid.uuid4(),uuid.uuid4()
         sim=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);sim.bind(('127.0.0.1',0));sim.settimeout(.2)
@@ -54,6 +64,12 @@ class Tests(unittest.TestCase):
                     elif msg==udp.HANDSHAKE_REPLY:
                         fixture=patch_fixture()
                         send(addr,udp.LAYER_DATA,bytes([76])+struct.pack('<H',len(fixture))+fixture,True)
+                        send(addr,('high',12),b'world fixture',True)
+                        send(addr,udp.OBJECT_CACHED,b'\x00'*10+b'\x01'+struct.pack('<III',7,2,0),True)
+                    elif msg==udp.REQUEST_OBJECTS:
+                        assert body==udp.request_objects(agent,session,[7])
+                    elif msg==udp.CHAT_FROM_VIEWER:
+                        assert body==udp.send_chat(agent,session,'Hello')
                     elif msg==udp.LOGOUT:
                         assert body==agent.bytes+session.bytes
                         return
@@ -92,6 +108,11 @@ class Tests(unittest.TestCase):
                 self.assertTrue(any(e['type']=='region' and e['name']=='Mock Region' and e['water']==20. for e in events),events)
                 terrain=next(e for e in events if e['type']=='terrain')
                 self.assertEqual((terrain['layer'],base64.b64decode(terrain['data'])),(76,patch_fixture()))
+                self.assertEqual(call('POST','/api/chat',{'message':'Hello'},token=token)[0],200)
+                deadline=time.monotonic()+3
+                while time.monotonic()<deadline and (udp.CHAT_FROM_VIEWER not in seen or udp.REQUEST_OBJECTS not in seen): time.sleep(.05)
+                self.assertIn(udp.CHAT_FROM_VIEWER,seen)
+                self.assertIn(udp.REQUEST_OBJECTS,seen)
                 self.assertEqual(call('POST','/api/logout',token=token)[0],200)
                 thread.join(timeout=3)
                 self.assertIn(udp.LOGOUT,seen)

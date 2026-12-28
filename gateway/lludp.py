@@ -101,3 +101,30 @@ def terrain_body(body):
     size=struct.unpack_from('<H',body,1)[0]
     if body[0] not in (ord('L'),ord('M')) or size!=len(body)-3: return None
     return body[0],body[3:]
+
+OBJECT_MESSAGES={('high',12),('high',13),('high',15),('high',16)}
+OBJECT_CACHED=('high',14)
+REQUEST_OBJECTS=('medium',3)
+CHAT_FROM_SIM=('low',139)
+CHAT_FROM_VIEWER=('low',80)
+
+def cached_ids(body):
+    if len(body)<11 or len(body)!=11+body[10]*12: return []
+    return [struct.unpack_from('<I',body,11+i*12)[0] for i in range(body[10])]
+
+def request_objects(agent,session,ids):
+    return agent.bytes+session.bytes+bytes([len(ids)])+b''.join(b'\0'+struct.pack('<I',i) for i in ids)
+
+def chat_message(body):
+    if not body: return None
+    n=body[0]; p=1+n
+    if len(body)<p+49: return None
+    if body[p+34]==0: return None # not audible
+    size=struct.unpack_from('<H',body,p+47)[0]
+    if p+49+size!=len(body): return None
+    return {'name':body[1:p].rstrip(b'\0').decode('utf-8','replace'),
+            'message':body[p+49:].rstrip(b'\0').decode('utf-8','replace')[:2048]}
+
+def send_chat(agent,session,message):
+    raw=message.encode('utf-8')+b'\0'
+    return agent.bytes+session.bytes+struct.pack('<H',len(raw))+raw+struct.pack('<Bi',1,0)
