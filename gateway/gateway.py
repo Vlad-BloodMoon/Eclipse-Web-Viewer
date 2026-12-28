@@ -6,7 +6,7 @@ import lludp as udp
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-2'
+VERSION='world-alpha-3'
 
 class GatewayError(Exception): pass
 
@@ -24,7 +24,12 @@ def authenticate(config, data):
     start=str(data.get('start','last')).strip()
     if not (first and last and len(first)<=64 and len(last)<=64 and isinstance(password,str) and 1<=len(password)<=256):
         raise GatewayError('Enter your avatar first name, last name and password.')
-    if start not in ('last','home'): raise GatewayError('Choose last location or home.')
+    if start=='region':
+        region=data.get('startRegion','')
+        if not isinstance(region,str) or not 1<=len(region.strip())<=128 or any(c in region for c in '&:/\\\r\n\0'):
+            raise GatewayError('Enter a local region name without URI delimiters.')
+        start='uri:'+region.strip()+'&128&128&25'
+    elif start not in ('last','home'): raise GatewayError('Choose last location, home or a local region.');
     if config.insecure and data.get('allowInsecure') is not True:
         raise GatewayError('HTTP grid login is unencrypted. Explicit consent is required.')
     # OpenSimulator's legacy login uses a password-equivalent MD5 hash, not
@@ -70,6 +75,7 @@ class Session:
         self.seq=0; self.pending={}; self.seen=collections.OrderedDict()
         self.started=time.monotonic(); self.last_rx=self.started; self.last_update=0.
         self.chat=collections.deque(maxlen=8); self.cache_misses=collections.OrderedDict(); self.last_cache=0.; self.last_chat=0.
+        self.controls=0; self.controls_until=0.; self.heading=0.; self.control_serial=-1; self.sent_controls=0; self.followup=False; self.arrived=False
         self.handshake=False; self.movement=False; self.position=(self.width/2.,self.height/2.,25.)
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.sock.connect(self.address); self.sock.settimeout(.2)
@@ -131,6 +137,7 @@ class Session:
         elif msg==udp.MOVEMENT_COMPLETE and len(body)>=44 and body[:32]==self.agent.bytes+self.session.bytes:
             pos=struct.unpack_from('<3f',body,32)
             if all(math.isfinite(v) for v in pos): self.position=pos
+            self.arrived=True
             self.event('status',message='Agent movement confirmed by simulator.')
             self.event('position',position=list(self.position))
         elif msg==udp.LAYER_DATA:
@@ -165,9 +172,13 @@ class Session:
                         continue
                     resent=bytes([packet[0]|udp.RESENT])+packet[1:]
                     self.sock.send(resent); self.pending[seq]=(packet,now,retries+1,msg)
-                if self.handshake and now-self.last_update>=2.:
-                    self.send(udp.AGENT_UPDATE,udp.agent_update(self.agent,self.session,self.position),zero=True)
-                    self.last_update=now
+                with self.lock:
+                    controls=self.controls if now<self.controls_until else 0
+                    heading=self.heading
+                changed=controls!=self.sent_controls
+                if self.handshake and (changed or self.followup or now-self.last_update>=(.15 if controls else 1.)):
+                    self.send(udp.AGENT_UPDATE,udp.agent_update(self.agent,self.session,self.position,controls,heading),zero=True)
+                    self.last_update=now; self.sent_controls=controls; self.followup=changed
                 if self.handshake and self.cache_misses and now-self.last_cache>=.25 and len(self.pending)<64:
                     ids=[self.cache_misses.popitem(last=False)[0] for _ in range(min(32,len(self.cache_misses)))]
                     self.send(udp.REQUEST_OBJECTS,udp.request_objects(self.agent,self.session,ids),True,True)
@@ -240,6 +251,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
             session.stop.set(); self.reply(200,{'ok':True}); return
+        if self.path=='/api/controls':
+            session=self.authorized()
+            if not session or session.closed or not session.arrived: self.reply(401,{'error':'No arrived session.'}); return
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=1024 or self.headers.get_content_type()!='application/json': raise ValueError()
+                data=json.loads(self.rfile.read(n)); flags=data['flags']; serial=data['serial']; heading=data['heading']
+                if type(flags) is not int or flags<0 or flags&~63 or type(serial) is not int or not 0<=serial<=2**53-1 or type(heading) not in (int,float) or not math.isfinite(heading) or abs(heading)>100: raise ValueError()
+            except (ValueError,TypeError,KeyError,UnicodeError): self.reply(400,{'error':'Invalid controls.'}); return
+            with session.lock:
+                if serial>session.control_serial:
+                    session.control_serial=serial; session.controls=flags; session.heading=heading; session.controls_until=time.monotonic()+.65
+            self.reply(200,{'ok':True}); return
         if self.path=='/api/chat':
             session=self.authorized()
             if not session or session.closed or not session.handshake: self.reply(401,{'error':'No connected session.'}); return
@@ -266,7 +290,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             try:
                 info=authenticate(self.server.config,data)
                 session=Session(info); self.server.session=session; session.start()
-                self.reply(200,{'key':session.key,'width':session.width,'height':session.height})
+                self.reply(200,{'key':session.key,'width':session.width,'height':session.height,'agent':session.agent.hex})
             except GatewayError as exc: self.reply(400,{'error':str(exc)})
             except OSError: self.reply(502,{'error':'Unable to open simulator UDP circuit.'})
 

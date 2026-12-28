@@ -2,7 +2,7 @@
 Reference: public Firestorm/Second Life message_template.msg and Aurora packet.rs.
 No rendering, assets or packet forwarding to arbitrary destinations.
 """
-import struct
+import struct, math
 
 ZERO, RELIABLE, RESENT, ACK = 0x80, 0x40, 0x20, 0x10
 USE_CIRCUIT = ('low', 3)
@@ -93,8 +93,11 @@ def agent_movement(code, agent, session):
 def agent_throttle(code, agent, session):
     return agent_movement(code,agent,session)+struct.pack('<IB7f',0,28,64000.,128000.,1000.,1000.,64000.,8000.,8000.)
 
-def agent_update(agent, session, position):
-    return agent.bytes+session.bytes+struct.pack('<6fB12ffIB',*([0.]*6),0,*position,1.,0.,0.,0.,1.,0.,0.,0.,1.,256.,0,0)
+def agent_update(agent, session, position, controls=0, heading=0.):
+    # Body/head packed quaternion and camera axes in simulator Z-up space.
+    a=math.cos(heading); b=math.sin(heading); q=math.sin(heading/2.)
+    if math.cos(heading/2.)<0: q=-q
+    return agent.bytes+session.bytes+struct.pack('<6fB12ffIB',0.,0.,q,0.,0.,q,0,*position,a,b,0.,-b,a,0.,0.,0.,1.,256.,controls,0)
 
 def terrain_body(body):
     if len(body)<3: return None

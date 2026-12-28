@@ -1,6 +1,7 @@
 import { multiply, lookAt, perspective } from './math.mjs';
 import { dimensions, loadTerrain, sceneData } from './terrain.mjs';
 import { activateLive } from './live.mjs';
+import { initWorkspace } from './workspace.mjs';
 
 const canvas = document.querySelector('#scene');
 const status = document.querySelector('#status');
@@ -23,9 +24,11 @@ async function start() {
   const core = instance.exports;
   let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null;
   const makeBuffer=(vertices)=>{if(!vertices.length)return null;const b=device.createBuffer({size:vertices.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});device.queue.writeBuffer(b,0,vertices);return b;};
-  function uploadObjects(result){objectBuffer?.destroy();objectBuffer=makeBuffer(result.vertices);objectCount=result.vertices.length/6;document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped'+(result.errors?' · '+result.errors+' decode errors':'');invalidate();}
+  function uploadObjects(result){objectBuffer?.destroy();objectBuffer=makeBuffer(result.vertices);objectCount=result.vertices.length/6;document.querySelector('#object-summary').textContent=result.rendered+' entities drawn · '+result.proxies+' bounds';document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped'+(result.errors?' · '+result.errors+' decode errors':'');invalidate();}
   function setWater(w,h,y){waterBuffer?.destroy();waterBuffer=null;waterCount=0;if(!Number.isFinite(y))return;const a=(w-1)/2,b=(h-1)/2,c=[.12,.43,.58],p=[[-a,y,-b],[a,y,-b],[a,y,b],[-a,y,b]];waterBuffer=makeBuffer(new Float32Array([0,1,2,0,2,3].flatMap(i=>[...p[i],...c])));waterCount=6;invalidate();}
   function focusPosition(pos,w,h){liveHome={distance:18,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;initial();invalidate();}
+  function focusObject(pos,w,h){camera.target=[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]];camera.distance=18;invalidate();}
+  function trackPosition(pos,w,h,follow){liveHome={distance:18,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;if(follow&&document.querySelector('#follow-avatar').checked){camera.target=[...liveHome.target];invalidate();}}
   const input=document.querySelector('#file');
   const widthInput=document.querySelector('#region-width');
   const sampleButton=document.querySelector('#sample');
@@ -86,7 +89,7 @@ async function start() {
   function draw() {
     scheduled=false;
     if (!alive) return;
-    const dpr=Math.min(window.devicePixelRatio || 1,2);
+    const dpr=Math.min(window.devicePixelRatio || 1,2)*Number(document.querySelector('#render-scale').value);
     const w=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientWidth*dpr)));
     const h=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientHeight*dpr)));
     if (w!==width || h!==height) {
@@ -112,14 +115,14 @@ async function start() {
   new ResizeObserver(invalidate).observe(canvas);
   let pointer=null;
   canvas.addEventListener('pointerdown', e=>{if(pointer!==null)return;pointer=e.pointerId;canvas.setPointerCapture(pointer);canvas.focus();});
-  canvas.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;camera.yaw-=e.movementX*0.006;camera.pitch=Math.max(0.1,Math.min(1.45,camera.pitch+e.movementY*0.006));invalidate();});
+  canvas.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;const speed=Number(document.querySelector('#camera-sensitivity').value)/1000;camera.yaw-=e.movementX*speed;camera.pitch=Math.max(0.1,Math.min(1.45,camera.pitch+e.movementY*speed));invalidate();});
   for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,e=>{if(pointer===e.pointerId)pointer=null;});
   canvas.addEventListener('wheel',e=>{e.preventDefault();camera.distance=Math.max(3,Math.min(span*6,camera.distance*Math.exp(e.deltaY*0.001)));invalidate();},{passive:false});
   canvas.addEventListener('keydown',e=>{const step=Math.max(0.4,camera.distance*0.025);const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
   document.querySelector('#water-visible').addEventListener('change',invalidate);
   document.querySelector('#overview').addEventListener('click',()=>{camera.target=[0,20,0];camera.distance=span*1.5;invalidate();});
-  document.querySelector('#toggle-inspector').addEventListener('click',()=>{const p=document.querySelector('aside');p.hidden=!p.hidden;document.querySelector('#toggle-inspector').setAttribute('aria-expanded',String(!p.hidden));invalidate();});
-  document.querySelector('#toggle-chat').addEventListener('click',()=>{const p=document.querySelector('#chat');p.hidden=!p.hidden;document.querySelector('#toggle-chat').setAttribute('aria-expanded',String(!p.hidden));invalidate();});
+  document.querySelector('#render-scale').addEventListener('change',invalidate);
+  const workspace=initWorkspace({focusObject,moveCamera(action){if(action==='left')camera.yaw-=.15;else if(action==='right')camera.yaw+=.15;else if(action==='up')camera.pitch=Math.min(1.45,camera.pitch+.15);else if(action==='in')camera.distance=Math.max(3,camera.distance*.8);else if(action==='out')camera.distance=Math.min(span*6,camera.distance*1.25);invalidate();}});
   reset.addEventListener('click',()=>{initial();invalidate();});
   document.querySelector('#gpu').textContent='WebGPU · local GPU';
   input.disabled=false;
@@ -144,6 +147,6 @@ async function start() {
   sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
   invalidate();
-  activateLive(core,{uploadScene,uploadObjects,setWater,focusPosition,invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
+  activateLive(core,{uploadScene,uploadObjects,setWater,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});

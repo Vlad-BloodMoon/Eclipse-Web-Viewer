@@ -27,6 +27,13 @@ class Tests(unittest.TestCase):
         for bad in [b'',b'\x80'+b'\0'*6,bytes([udp.ACK])+b'\0'*5+b'\xff',b'\x80'+b'\0'*5+b'\0'*600]:
             with self.assertRaises(ValueError):udp.parse(bad)
 
+    def test_movement_packet(self):
+        agent,session=uuid.uuid4(),uuid.uuid4()
+        body=udp.agent_update(agent,session,(10.,20.,30.),5,1.0)
+        self.assertEqual(body[:32],agent.bytes+session.bytes)
+        self.assertEqual(struct.unpack_from('<I',body,len(body)-5)[0],5)
+        self.assertAlmostEqual(struct.unpack_from('<f',body,40)[0],__import__('math').sin(.5),places=6)
+
     def test_world_messages(self):
         agent,session=uuid.uuid4(),uuid.uuid4()
         self.assertEqual(udp.cached_ids(b'\0'*10+b'\x01'+struct.pack('<III',7,2,0)),[7])
@@ -40,7 +47,7 @@ class Tests(unittest.TestCase):
     def test_real_http_xmlrpc_udp_and_logout(self):
         agent,session=uuid.uuid4(),uuid.uuid4()
         sim=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);sim.bind(('127.0.0.1',0));sim.settimeout(.2)
-        simport=sim.getsockname()[1];seen=set();stop=threading.Event();errors=[]
+        simport=sim.getsockname()[1];seen=set();control_updates=[];stop=threading.Event();errors=[]
         def mock_sim():
             seq=100
             def send(addr,msg,body,reliable=False,zero=False):
@@ -66,6 +73,8 @@ class Tests(unittest.TestCase):
                         send(addr,udp.LAYER_DATA,bytes([76])+struct.pack('<H',len(fixture))+fixture,True)
                         send(addr,('high',12),b'world fixture',True)
                         send(addr,udp.OBJECT_CACHED,b'\x00'*10+b'\x01'+struct.pack('<III',7,2,0),True)
+                    elif msg==udp.AGENT_UPDATE:
+                        control_updates.append(struct.unpack_from('<I',body,len(body)-5)[0])
                     elif msg==udp.REQUEST_OBJECTS:
                         assert body==udp.request_objects(agent,session,[7])
                     elif msg==udp.CHAT_FROM_VIEWER:
@@ -78,6 +87,7 @@ class Tests(unittest.TestCase):
         login=SimpleXMLRPCServer(('127.0.0.1',0),logRequests=False)
         def handle(params):
             assert params['first']=='Test' and params['last']=='Resident'
+            assert params['start']=='uri:Mock Region&128&128&25'
             assert params['passwd']=='$1$'+hashlib.md5(b'synthetic-password').hexdigest()
             return dict(login='true',sim_ip='127.0.0.1',sim_port=simport,agent_id=str(agent),session_id=str(session),circuit_code=123,region_size_x=512,region_size_y=256)
         login.register_function(handle,'login_to_simulator')
@@ -97,7 +107,7 @@ class Tests(unittest.TestCase):
             try:
                 self.assertEqual(call('GET','/api/events')[0],401)
                 self.assertEqual(call('POST','/api/login',{},origin='https://unrelated.example')[0],403)
-                status,result=call('POST','/api/login',{'first':'Test','last':'Resident','password':'synthetic-password'})
+                status,result=call('POST','/api/login',{'first':'Test','last':'Resident','password':'synthetic-password','start':'region','startRegion':'Mock Region'})
                 self.assertEqual(status,200,result)
                 self.assertEqual((result['width'],result['height']),(512,256));token=result['key']
                 deadline=time.monotonic()+5;events=[]
@@ -108,6 +118,14 @@ class Tests(unittest.TestCase):
                 self.assertTrue(any(e['type']=='region' and e['name']=='Mock Region' and e['water']==20. for e in events),events)
                 terrain=next(e for e in events if e['type']=='terrain')
                 self.assertEqual((terrain['layer'],base64.b64decode(terrain['data'])),(76,patch_fixture()))
+                self.assertEqual(call('POST','/api/controls',{'flags':64,'serial':0,'heading':0},token=token)[0],400)
+                self.assertEqual(call('POST','/api/controls',{'flags':5,'serial':1,'heading':0},token=token)[0],200)
+                deadline=time.monotonic()+2
+                while time.monotonic()<deadline and 5 not in control_updates: time.sleep(.05)
+                self.assertIn(5,control_updates)
+                deadline=time.monotonic()+2
+                while time.monotonic()<deadline and (not control_updates or control_updates[-1]!=0): time.sleep(.05)
+                self.assertEqual(control_updates[-1],0)
                 self.assertEqual(call('POST','/api/chat',{'message':'Hello'},token=token)[0],200)
                 deadline=time.monotonic()+3
                 while time.monotonic()<deadline and (udp.CHAT_FROM_VIEWER not in seen or udp.REQUEST_OBJECTS not in seen): time.sleep(.05)

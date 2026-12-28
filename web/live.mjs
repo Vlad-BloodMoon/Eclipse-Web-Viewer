@@ -1,4 +1,4 @@
-import {ObjectStore,buildObjects} from './objects.mjs';
+import {ObjectStore,buildObjects,mapEntities} from './objects.mjs';
 // The login panel is only available when served by the loopback gateway.
 // No credentials are sent from or stored by the public Pages site.
 export async function activateLive(core, callbacks) {
@@ -8,13 +8,14 @@ export async function activateLive(core, callbacks) {
     const response=await fetch('./api/config',{cache:'no-store'});
     if(!response.ok)return;
     config=await response.json();
-    if(config.gateway!=='world-alpha-2')return;
+    if(config.gateway!=='world-alpha-3')return;
   } catch{return;}
   const panel=document.querySelector('#live');
   const login=document.querySelector('#login');
   const logout=document.querySelector('#logout');
   const form=document.querySelector('#login-form');
   const password=document.querySelector('#password');
+  const startSelect=document.querySelector('#start'),startRegion=document.querySelector('#start-region');startSelect.addEventListener('change',()=>{document.querySelector('#start-region-group').hidden=startSelect.value!=='region';startRegion.required=startSelect.value==='region';});
   const warning=document.querySelector('#http-warning');
   const consent=document.querySelector('#http-consent');
   const status=document.querySelector('#live-status');
@@ -24,11 +25,23 @@ export async function activateLive(core, callbacks) {
   warning.hidden=!config.insecure;
   consent.required=config.insecure;
   panel.hidden=false;
+  const loginLayer=document.querySelector('#login-layer'),openLogin=document.querySelector('#open-login'),toolbarLogout=document.querySelector('#toolbar-logout');
+  loginLayer.hidden=false;openLogin.hidden=false;openLogin.addEventListener('click',()=>{loginLayer.hidden=false;});document.querySelector('#dismiss-login').addEventListener('click',()=>{loginLayer.hidden=true;});toolbarLogout.addEventListener('click',()=>logout.click());
   let session=null, polling=false, region='Waiting for simulator', drawn=false, dirty=false, lastBuild=0;
-  let timer=0, objects=new ObjectStore(), objectDirty=false, lastObjects=0;
+  let timer=0, objects=new ObjectStore(), objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
+  let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0;const keys=new Set();
+  const keyFlags={w:1,z:1,s:2,a:4,q:4,d:8,' ':16};
+  function updateFlags(){flags=[...keys].reduce((a,b)=>a|Number(b.split(':').at(-1)),0);sendControls();}
+  async function sendControls(){if(!session||!arrived||sending||(!flags&&!lastFlags))return;const active=session;const sent=flags;if(sent)heading=callbacks.heading();sending=true;try{await request('controls',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({flags:sent,heading,serial:++serial})});if(session===active)lastFlags=sent;}catch{if(session===active){keys.clear();flags=lastFlags=0;}}finally{sending=false;if(session===active&&flags!==sent)sendControls();}}
+  function stopControls(){keys.clear();flags=0;sendControls();}
+  controlTimer=setInterval(sendControls,180);
+  document.addEventListener('keydown',e=>{const key=e.key.toLowerCase();if(!arrived||!(key in keyFlags)||e.ctrlKey||e.altKey||e.metaKey||/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)||!loginLayer.hidden)return;e.preventDefault();keys.add('key-'+key+':'+keyFlags[key]);updateFlags();});
+  document.addEventListener('keyup',e=>{const key=e.key.toLowerCase();if(key in keyFlags){keys.delete('key-'+key+':'+keyFlags[key]);updateFlags();}});
+  for(const b of document.querySelectorAll('[data-move]')){const k='button:'+b.dataset.move;b.addEventListener('pointerdown',e=>{if(!arrived)return;e.preventDefault();b.setPointerCapture(e.pointerId);keys.add(k);updateFlags();});for(const type of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(type,()=>{keys.delete(k);updateFlags();});}
+  window.addEventListener('blur',stopControls);document.addEventListener('visibilitychange',()=>{if(document.hidden)stopControls();});
   const chatInput=document.querySelector('#chat-message'), chatSend=document.querySelector('#chat-send'), chatLog=document.querySelector('#chat-log'), chatState=document.querySelector('#chat-state'), bounds=document.querySelector('#bounds-visible');
   function chatLine(name,message){const line=document.createElement('p');line.textContent=name+': '+message;chatLog.append(line);while(chatLog.children.length>200)chatLog.firstElementChild.remove();chatLog.scrollTop=chatLog.scrollHeight;}
-  bounds.addEventListener('change',()=>{objectDirty=true;});
+  bounds.addEventListener('change',()=>{objectDirty=true;});document.querySelector('#avatar-markers').addEventListener('change',()=>{objectDirty=true;});
   document.querySelector('#chat-form').addEventListener('submit',async e=>{e.preventDefault();if(!session||!chatInput.value.trim())return;const message=chatInput.value;chatSend.disabled=true;try{await request('chat',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({message})});chatInput.value='';chatState.textContent='Sent to local gateway';}catch(e){chatState.textContent=e.message;}finally{chatSend.disabled=!session;}});
   const auth=()=>({'Authorization':'Bearer '+session.key});
   async function request(path,options={}) {
@@ -39,10 +52,10 @@ export async function activateLive(core, callbacks) {
   }
   function finish(message){
     clearTimeout(timer);
-    session=null; polling=false; login.disabled=false; logout.disabled=true;
+    arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
     form.querySelectorAll('input,select').forEach(e=>e.disabled=false);
     callbacks.setOfflineControls(true);
-    connection.textContent='Offline'; status.textContent=message;chatInput.disabled=true;chatSend.disabled=true;chatState.textContent='Disconnected';document.querySelector('.mode').textContent='Offline';
+    connection.textContent='Offline'; status.textContent=message;chatInput.disabled=true;chatSend.disabled=true;chatState.textContent='Disconnected';document.querySelector('.mode').textContent='Offline';callbacks.workspace.connection(false);loginLayer.hidden=false;
   }
   async function poll(){
     if(!session || polling)return;
@@ -55,8 +68,8 @@ export async function activateLive(core, callbacks) {
         if(event.type==='status')status.textContent=event.message;
         else if(event.type==='region'){
           region=event.name||'OpenSimulator region';
-          connection.textContent='Simulator connected';document.querySelector('.mode').textContent=region;callbacks.setWater(active.width,active.height,event.water);chatInput.disabled=false;chatSend.disabled=false;chatState.textContent='Nearby chat · channel 0';
-        } else if(event.type==='position'){callbacks.focusPosition(event.position,active.width,active.height);document.querySelector('#position').textContent=event.position.map(n=>n.toFixed(1)).join(', ');}
+          connection.textContent='Simulator connected';document.querySelector('.mode').textContent=region;callbacks.workspace.connection(true,region,name);loginLayer.hidden=true;callbacks.setWater(active.width,active.height,event.water);chatInput.disabled=false;chatSend.disabled=false;chatState.textContent='Nearby chat · channel 0';
+        } else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height);document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}
         else if(event.type==='objects'){if(objects.apply(event.messageId,Uint8Array.from(atob(event.data),c=>c.charCodeAt(0))))objectDirty=true;}
         else if(event.type==='terrain'){
@@ -73,7 +86,8 @@ export async function activateLive(core, callbacks) {
         dirty=false;lastBuild=performance.now();
         if(core.live_terrain_rebuild()){callbacks.uploadScene(region,!drawn);drawn=true;callbacks.invalidate();}
       }
-      if(objectDirty&&(performance.now()-lastObjects>750||result.closed)){objectDirty=false;lastObjects=performance.now();callbacks.uploadObjects(buildObjects(objects,active.width,active.height,{bounds:bounds.checked}));}
+      document.querySelector('#terrain-progress-view').textContent=progress.textContent;
+      if(objectDirty&&(performance.now()-lastObjects>500||result.closed)){objectDirty=false;lastObjects=performance.now();const list=mapEntities(objects),own=list.find(o=>o.uuid===active.agent&&o.pcode===47);if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}callbacks.workspace.updateWorld({items:list,width:active.width,height:active.height,pos,agent:active.agent,region});callbacks.uploadObjects(buildObjects(objects,active.width,active.height,{bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent}));}
       if(result.closed){finish('Simulator session closed. Last scene remains visible.');return;}
     } catch(e){if(session===active)finish('Gateway connection ended: '+e.message);return;}
     finally{polling=false;}
@@ -81,13 +95,13 @@ export async function activateLive(core, callbacks) {
   }
   form.addEventListener('submit',async e=>{
     e.preventDefault();if(session)return;
-    const data={first:form.elements.first.value,last:form.elements.last.value,password:password.value,start:form.elements.start.value,allowInsecure:consent.checked};
+    const data={first:form.elements.first.value,last:form.elements.last.value,password:password.value,start:form.elements.start.value,startRegion:startRegion.value,allowInsecure:consent.checked};
     password.value='';
     login.disabled=true; form.querySelectorAll('input,select').forEach(e=>e.disabled=true);status.textContent='Logging in via local gateway…';
     callbacks.setOfflineControls(false);
     try {
       const result=await request('login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-      session=result;
+      session=result;name=data.first+' '+data.last;pos=null;ownPosition=null;arrived=false;serial=0;lastFlags=flags=0;keys.clear();
       if(!core.live_terrain_begin(result.width,result.height))throw Error('Unsupported region size.');
       objects=new ObjectStore();objectDirty=false;lastObjects=0;chatLog.replaceChildren();drawn=false;dirty=false;lastBuild=0;region='Waiting for simulator';
       callbacks.clearScene();
@@ -99,7 +113,7 @@ export async function activateLive(core, callbacks) {
   });
   logout.addEventListener('click',async()=>{
     if(!session)return;
-    logout.disabled=true; status.textContent='Disconnecting…';
+    stopControls();logout.disabled=true; status.textContent='Disconnecting…';
     try{await request('logout',{method:'POST',headers:auth()});}
     catch(e){finish(e.message);}
   });
