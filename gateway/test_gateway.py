@@ -32,6 +32,22 @@ class Tests(unittest.TestCase):
                 a.put('texture',other,b'67890')
                 self.assertEqual(a.get('texture',other),b'67890')
                 self.assertIsNone(a.get('mesh',ident))
+    def test_local_asset_response_aborted(self):
+        from unittest.mock import Mock
+        handler=Mock()
+        handler.trusted.return_value=True
+        handler.path='/api/asset/texture/'+uuid.uuid4().hex
+        handler.authorized.return_value.closed=False
+        handler.authorized.return_value.assets.get.return_value=b'fixture'
+        handler.wfile.write.side_effect=ConnectionAbortedError(10053,'browser canceled')
+        gateway.Handler.do_GET(handler)
+        handler.reply.assert_not_called()
+        handler.send_response.assert_called_once_with(200)
+        # A connection abort while fetching the remote asset is still an error,
+        # not mistaken for cancellation of the local outgoing response.
+        handler.authorized.return_value.assets.get.side_effect=ConnectionAbortedError(10053,'remote canceled')
+        gateway.Handler.do_GET(handler)
+        handler.reply.assert_called_once_with(502,{'error':'Asset fetch failed.'})
     def test_packet_roundtrip_and_bounds(self):
         packet=udp.frame(udp.HANDSHAKE,b'\0'*1024,44,True,True)
         flags,seq,msg,body,acks=udp.parse(packet)

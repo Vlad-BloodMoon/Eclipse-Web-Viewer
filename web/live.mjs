@@ -1,4 +1,3 @@
-import {ObjectStore,buildTexturedObjects,mapEntities} from './objects.mjs';
 import {AssetLoader} from './assets.mjs';
 // The login panel is only available when served by the loopback gateway.
 // No credentials are sent from or stored by the public Pages site.
@@ -9,7 +8,7 @@ export async function activateLive(core, callbacks) {
     const response=await fetch('./api/config',{cache:'no-store'});
     if(!response.ok)return;
     config=await response.json();
-    if(config.gateway!=='world-alpha-6')return;
+    if(config.gateway!=='world-alpha-7')return;
   } catch{return;}
   const panel=document.querySelector('#live');
   const login=document.querySelector('#login');
@@ -30,7 +29,7 @@ export async function activateLive(core, callbacks) {
   loginLayer.hidden=false;openLogin.hidden=false;openLogin.addEventListener('click',()=>{loginLayer.hidden=false;});document.querySelector('#dismiss-login').addEventListener('click',()=>{loginLayer.hidden=true;});toolbarLogout.addEventListener('click',()=>logout.click());
   let session=null, polling=false, region='Waiting for simulator', drawn=false, dirty=false, lastBuild=0;
   let loader=null,terrainInfo=null,capsState='Waiting for CAPS',lastView=null,buildMs=0;
-  let timer=0, objects=new ObjectStore(), objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
+  let timer=0, worker=null, workerBusy=false, receivedObjects=0, uploadMs=0, objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
   let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0;const keys=new Set();
   const keyFlags={w:1,z:1,s:2,a:4,q:4,d:8,' ':16};
   function updateFlags(){flags=[...keys].reduce((a,b)=>a|Number(b.split(':').at(-1)),0);sendControls();}
@@ -54,10 +53,31 @@ export async function activateLive(core, callbacks) {
   }
   function finish(message){
     clearTimeout(timer);
-    loader?.stop();loader=null;arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
+    loader?.stop();loader=null;worker?.terminate();worker=null;workerBusy=false;arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
     form.querySelectorAll('input,select').forEach(e=>e.disabled=false);
     callbacks.setOfflineControls(true);
     connection.textContent='Offline'; status.textContent=message;chatInput.disabled=true;chatSend.disabled=true;chatState.textContent='Disconnected';document.querySelector('.mode').textContent='Offline';callbacks.workspace.connection(false);loginLayer.hidden=false;
+  }
+  function startSceneWorker(active){
+    worker?.terminate();workerBusy=false;receivedObjects=0;uploadMs=0;
+    const instance=new Worker(new URL('./scene-worker.mjs',import.meta.url),{type:'module'});
+    worker=instance;
+    instance.onmessage=({data})=>{
+      if(session!==active||worker!==instance)return;
+      workerBusy=false;
+      if(data.type==='error'){status.textContent='Scene worker error: '+data.message;return;}
+      receivedObjects=data.received;
+      if(data.type!=='scene')return;
+      buildMs=data.buildMs;
+      const own=data.items.find(o=>o.uuid===active.agent&&o.pcode===47);
+      if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}
+      callbacks.workspace.updateWorld({items:data.items,width:active.width,height:active.height,pos,agent:active.agent,region});
+      loader?.beginFrame();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
+      for(const {kind,id,priority} of data.requests)loader?.request(kind,id,priority);
+      loader?.endFrame();
+      const start=performance.now();callbacks.uploadObjects(data.result);uploadMs=Math.round(performance.now()-start);
+    };
+    instance.onerror=()=>{if(worker===instance){instance.terminate();worker=null;workerBusy=false;status.textContent='Scene worker failed. Reconnect to retry.';}};
   }
   async function poll(){
     if(!session || polling)return;
@@ -66,6 +86,7 @@ export async function activateLive(core, callbacks) {
     try {
       const result=await request('events',{headers:auth()});resultBacklog=result.backlog??0;
       if(session!==active)return;
+      const objectEvents=[];
       for(const event of result.events){
         if(event.type==='status')status.textContent=event.message;
         else if(event.type==='region'){
@@ -74,7 +95,7 @@ export async function activateLive(core, callbacks) {
         } else if(event.type==='caps'){capsState=event.ready?'CAPS ready: '+(event.names.join(', ')||'no asset services advertised'):event.message;document.querySelector('#asset-status').textContent=capsState;if(!event.ready)document.querySelector('#object-summary').textContent='CAPS unavailable — see World info';if(event.ready&&loader){loader.ready=true;for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);objectDirty=true;}}
         else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}
-        else if(event.type==='objects'){if(objects.apply(event.messageId,Uint8Array.from(atob(event.data),c=>c.charCodeAt(0))))objectDirty=true;}
+        else if(event.type==='objects'){objectEvents.push(event);}
         else if(event.type==='terrain'){
           const bytes=Uint8Array.from(atob(event.data),c=>c.charCodeAt(0));
           const ptr=core.terrain_prepare_input(bytes.byteLength);
@@ -83,6 +104,7 @@ export async function activateLive(core, callbacks) {
           if(core.live_terrain_push(event.layer))dirty=true;
         }
       }
+      if(objectEvents.length)worker?.postMessage({type:"packets",events:objectEvents});
       const received=core.live_terrain_received();
       progress.textContent=(100*received/(active.width*active.height)).toFixed(1)+'% of terrain samples'+(result.dropped?' · queue losses: '+result.dropped:'');
       if(dirty&&(performance.now()-lastBuild>1000||result.closed)){
@@ -95,18 +117,13 @@ export async function activateLive(core, callbacks) {
         lastView=view;objectDirty=true;
         request('view',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(view)}).catch(()=>{});
       }
-      if(objectDirty&&arrived&&(performance.now()-lastObjects>750||result.closed)){
-        objectDirty=false;lastObjects=performance.now();const list=mapEntities(objects),own=list.find(o=>o.uuid===active.agent&&o.pcode===47);
-        if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}
-        callbacks.workspace.updateWorld({items:list,width:active.width,height:active.height,pos,agent:active.agent,region});
-        loader?.beginFrame();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
-        const start=performance.now();
-        callbacks.uploadObjects(buildTexturedObjects(objects,active.width,active.height,{bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view,meshes:loader?.meshes,request:(kind,id,priority)=>loader?.request(kind,id,priority)}));
-        buildMs=Math.round(performance.now()-start);loader?.endFrame();
+      if(worker&&!workerBusy&&arrived&&(performance.now()-lastObjects>750||result.closed)){
+        const force=objectDirty;objectDirty=false;lastObjects=performance.now();workerBusy=true;
+        worker.postMessage({type:'build',force,options:{width:active.width,height:active.height,bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view}});
       }
       if(loader){
         const m=result.assetMetrics??{};
-        document.querySelector('#asset-status').textContent=capsState+' · '+[...loader.textures.values()].filter(Boolean).length+' textures · '+[...loader.meshes.values()].filter(Boolean).length+' mesh assets · '+loader.pending.size+' pending ('+loader.active+' active) · '+(result.diskCacheHits??0)+' disk cache hits · '+loader.failures+' unavailable · '+(m.downloads??0)+' transfers, '+((m.downloadBytes??0)/1048576).toFixed(1)+' MiB · mean HTTP '+(m.transferMs??0)+' ms / decode '+(m.decodeMs??0)+' ms · scene build '+buildMs+' ms · '+objects.items.size+' received · '+(result.backlog??0)+' queued packets · '+(result.cacheMisses??0)+' cache misses · '+config.bandwidthKbps+' kbit/s requested';
+        document.querySelector('#asset-status').textContent=capsState+' · '+[...loader.textures.values()].filter(Boolean).length+' textures · '+[...loader.meshes.values()].filter(Boolean).length+' mesh assets · '+loader.pending.size+' pending ('+loader.active+' active, oldest '+Math.round(Math.max(0,...[...loader.inflight.values()].map(t=>performance.now()-t))/1000)+' s) · '+(result.diskCacheHits??0)+' disk cache hits · '+loader.failures+' unavailable · '+(m.downloads??0)+' transfers / '+(m.attempts??0)+' attempts / '+(m.errors??0)+' errors, '+((m.downloadBytes??0)/1048576).toFixed(1)+' MiB · mean HTTP '+(m.transferMs??0)+' ms / decode '+(m.decodeMs??0)+' ms · scene build '+buildMs+ ' ms (worker) · GPU upload '+uploadMs+' ms · '+receivedObjects+' received · '+(result.backlog??0)+' queued packets · '+(result.cacheMisses??0)+' cache misses · '+config.bandwidthKbps+' kbit/s requested';
       }
       if(result.closed){finish('Simulator session closed. Last scene remains visible.');return;}
     } catch(e){if(session===active)finish('Gateway connection ended: '+e.message);return;}
@@ -123,8 +140,8 @@ export async function activateLive(core, callbacks) {
       const result=await request('login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
       session=result;name=data.first+' '+data.last;pos=null;ownPosition=null;arrived=false;serial=0;lastFlags=flags=0;keys.clear();
       if(!core.live_terrain_begin(result.width,result.height))throw Error('Unsupported region size.');
-      objects=new ObjectStore();objectDirty=false;lastObjects=0;chatLog.replaceChildren();drawn=false;dirty=false;lastBuild=0;region='Waiting for simulator';
-      loader?.stop();terrainInfo=null;lastView=null;buildMs=0;capsState='Waiting for CAPS';loader=new AssetLoader(auth(),kind=>{if(kind==='mesh')objectDirty=true;},callbacks.setTexture,config.assetConcurrency);
+      startSceneWorker(result);objectDirty=true;lastObjects=0;chatLog.replaceChildren();drawn=false;dirty=false;lastBuild=0;region='Waiting for simulator';
+      loader?.stop();terrainInfo=null;lastView=null;buildMs=0;capsState='Waiting for CAPS';loader=new AssetLoader(auth(),(kind,id)=>{if(kind==='mesh'){const mesh=loader.meshes.get(id);const transfers=[];if(mesh)for(const f of mesh.faces){if(f)transfers.push(f.positions.buffer,f.uv.buffer,f.indices.buffer);}worker?.postMessage({type:'mesh',id,mesh},transfers);}},callbacks.setTexture,config.assetConcurrency);
       callbacks.clearScene();
       connection.textContent='Connecting';progress.textContent='0% of terrain samples';logout.disabled=false;
       status.textContent='Grid accepted login. Waiting for simulator packets.';

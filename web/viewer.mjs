@@ -42,7 +42,23 @@ async function start() {
   }
   function setTerrainTextures(config,w,h){terrainConfig=config?{...config,w,h}:null;terrainBinding=null;invalidate();}
   const makeBuffer=(vertices)=>{if(!vertices.length)return null;const b=device.createBuffer({size:vertices.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});device.queue.writeBuffer(b,0,vertices);return b;};
-  function uploadObjects(result){for(const b of batches)b.buffer?.destroy();batches=result.batches.map(b=>({id:b.id,buffer:makeBuffer(b.vertices),count:b.vertices.length/9}));document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+result.proxies+' bounds';document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+' meshes · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped · '+(result.culled??0)+' outside draw distance'+(result.errors?' · '+result.errors+' decode errors':'');invalidate();}
+  function uploadObjects(result){
+    const old=new Map(batches.map(b=>[b.id,b])),next=[];
+    for(const b of result.batches){
+      const previous=old.get(b.id);old.delete(b.id);
+      if(b.vertices===null){if(previous)next.push(previous);continue;}
+      const count=b.vertices.length/9;
+      if(previous?.buffer&&previous.capacity>=b.vertices.byteLength&&count){
+        device.queue.writeBuffer(previous.buffer,0,b.vertices);next.push({...previous,count});
+      }else{
+        previous?.buffer?.destroy();next.push({id:b.id,buffer:makeBuffer(b.vertices),count,capacity:b.vertices.byteLength});
+      }
+    }
+    for(const b of old.values())b.buffer?.destroy();batches=next;
+    document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+result.proxies+' bounds';
+    document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+' meshes · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped · '+(result.culled??0)+' outside draw distance · unsupported: '+(result.meshWaiting??0)+' mesh pending, '+(result.meshUnavailable??0)+' mesh unavailable, '+(result.sculptBounds??0)+' sculpt, '+(result.shapeBounds??0)+' complex prim'+(result.errors?' · '+result.errors+' decode errors':'');
+    invalidate();
+  }
   function setWater(w,h,y){waterBuffer?.destroy();waterBuffer=null;waterCount=0;if(!Number.isFinite(y))return;const a=(w-1)/2,b=(h-1)/2,c=[.12,.43,.58],p=[[-a,y,-b],[a,y,-b],[a,y,b],[-a,y,b]];waterBuffer=makeBuffer(new Float32Array([0,1,2,0,2,3].flatMap(i=>[...p[i],...c])));waterCount=6;invalidate();}
   function focusPosition(pos,w,h,heading){liveHome={distance:8,yaw:Number.isFinite(heading)?heading-Math.PI/2:.75,pitch:.32,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;initial();invalidate();}
   function focusObject(pos,w,h){camera.target=[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]];camera.distance=18;invalidate();}

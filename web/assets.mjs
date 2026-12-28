@@ -53,7 +53,7 @@ export async function decodeMesh(bytes){
 }
 
 export class AssetLoader {
- constructor(auth,onChange,onTexture,concurrency=4){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.meshes=new Map();this.textures=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;}
+ constructor(auth,onChange,onTexture,concurrency=4){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.meshes=new Map();this.textures=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();}
  request(kind,id,priority=0){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
    const map=kind==='mesh'?this.meshes:this.textures,key=kind+id;
@@ -69,11 +69,13 @@ export class AssetLoader {
  schedule(){if(this.scheduled||this.closed)return;this.scheduled=true;queueMicrotask(()=>{this.scheduled=false;this.pump();});}
  pump(){
    while(!this.closed&&this.active<this.concurrency&&this.queue.size){
-     let next;for(const item of this.queue.values())if(!next||item.priority<next.priority)next=item;
-     const {kind,id,key}=next;this.queue.delete(key);this.active++;
+     let next,mesh,texture;for(const item of this.queue.values()){if(!next||item.priority<next.priority)next=item;if(item.kind==='mesh'&&(!mesh||item.priority<mesh.priority))mesh=item;if(item.kind==='texture'&&(!texture||item.priority<texture.priority))texture=item;}
+     const kinds=[...this.inflight.keys()];
+     if(next.priority>-1000&&this.active){if(mesh&&!kinds.some(k=>k.startsWith('mesh')))next=mesh;else if(texture&&!kinds.some(k=>k.startsWith('texture')))next=texture;}
+     const {kind,id,key}=next;this.queue.delete(key);this.active++;this.inflight.set(key,performance.now());
      this.fetch(kind,id).catch(()=>{if(!this.closed){(kind==='mesh'?this.meshes:this.textures).set(id,null);this.failures++;}}).finally(()=>{
-       this.active--;this.pending.delete(key);
-       if(!this.closed){this.onChange(kind);this.schedule();}
+       this.active--;this.pending.delete(key);this.inflight.delete(key);
+       if(!this.closed){this.onChange(kind,id);this.schedule();}
      });
    }
  }
@@ -93,6 +95,6 @@ export class AssetLoader {
      try{if(!this.closed){await this.onTexture(id,bitmap);if(!this.closed)this.textures.set(id,true);}}finally{bitmap.close();}
    }
  }
- stop(){this.closed=true;this.abort.abort();this.queue.clear();this.pending.clear();this.meshes.clear();this.textures.clear();}
+ stop(){this.closed=true;this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();this.meshes.clear();this.textures.clear();}
 }
 

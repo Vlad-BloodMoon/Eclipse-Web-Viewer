@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {ObjectStore,buildObjects,mapEntities} from '../web/objects.mjs';
+import {SceneEngine} from '../web/scene-engine.mjs';
 const u8=n=>Buffer.from([n]),u16=n=>{const b=Buffer.alloc(2);b.writeUInt16LE(n);return b;},u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;},vec=(...v)=>{const b=Buffer.alloc(4*v.length);v.forEach((n,i)=>b.writeFloatLE(n,i*4));return b;},cat=(...a)=>Buffer.concat(a),bin=(b,n)=>cat(n===1?u8(b.length):n===2?u16(b.length):u32(b.length),b);
 const head=cat(Buffer.alloc(10),u8(1));
 const args=Buffer.from([100,100,0,0,0,0,0,0,0,0,0]),te=cat(Buffer.alloc(17),Buffer.from([0,255,255,0]));
@@ -7,6 +8,7 @@ const full=(id,parent=0)=>cat(u32(id),u8(0),Buffer.alloc(20),Buffer.from([9,0,0]
 const compressed=(id,parent=0)=>cat(Buffer.alloc(16),u32(id),Buffer.from([9,0]),Buffer.alloc(6),vec(2,2,2),vec(2,0,0),vec(0,0,0),u32(parent?32:0),Buffer.alloc(16),parent?u32(parent):Buffer.alloc(0),u8(0),u8(16),u16(0),u16(0),args,u8(1),Buffer.alloc(6),bin(te,4));
 const s=new ObjectStore();
 assert(s.apply(12,cat(head,full(1))));
+assert(!s.apply(12,cat(head,full(1))));
 assert(s.apply(13,cat(head,u32(0),bin(compressed(2,1),2))));
 assert.equal(s.items.size,2);assert.equal(s.errors,0);assert.equal(mapEntities(s).length,2);assert.deepEqual(mapEntities(s).find(o=>o.id===2).pos,[12,20,25]);
 const b=buildObjects(s,256,256);assert.equal(b.rendered,2);assert.equal(b.proxies,0);assert(b.vertices.length>0);assert(b.vertices.every(Number.isFinite));
@@ -17,3 +19,30 @@ assert(s.apply(16,cat(u8(1),u32(1))));assert.equal(s.items.size,0);
 assert(!s.apply(12,head));assert.equal(s.errors,1);
 const avatar={id:99,uuid:'a',pcode:47,state:0,parent:0,pos:[30,40,25],rot:[0,0,0,1],scale:[.5,.5,1.8],rgba:[1,1,1,1]};s.items.set(99,avatar);assert.equal(buildObjects(s,256,256,{agent:'a'}).avatars,1);assert.equal(buildObjects(s,256,256,{markers:false}).vertices.length,0);assert.equal(mapEntities(s)[0].uuid,'a');
 console.log('Full, compressed, terse, linked geometry, map, avatar marker and malformed packet tests passed');
+
+
+// Scene engine sends only changed batches and never rebuilds an unchanged scene.
+const engine=new SceneEngine(), packet={messageId:12,data:cat(head,full(1)).toString('base64')};
+const options={width:256,height:256,position:[10,20,25],bounds:true,markers:true};
+engine.packets([packet]);let first=engine.build(options);
+assert.equal(first.type,'scene');assert.equal(first.result.rendered,1);assert(first.result.batches[0].vertices instanceof Float32Array);
+assert.equal(first.transfer.length,1);
+engine.packets([packet]);assert.equal(engine.build(options).type,'idle');
+const unchanged=engine.build(options,true);assert.equal(unchanged.result.batches[0].vertices,null);assert.equal(unchanged.transfer.length,0);
+engine.packets([{messageId:15,data:cat(head,bin(terse,1),u16(0)).toString('base64')}]);assert.equal(engine.build(options).transfer.length,1);
+engine.packets([{messageId:16,data:cat(u8(1),u32(1)).toString('base64')}]);assert.equal(engine.build(options).result.batches.length,0);
+console.log('Background scene engine: static batch reuse, changed geometry and removal passed');
+// Execute the real browser-worker module in a Node worker thread with a
+// minimal Web Worker message adapter, checking transferable batches.
+const {Worker}=await import('node:worker_threads');
+const workerUrl=new URL('../web/scene-worker.mjs',import.meta.url).href;
+const source=`const {parentPort}=require('node:worker_threads'); global.self={postMessage:(m,t)=>parentPort.postMessage(m,t)}; import(${JSON.stringify(workerUrl)}).then(()=>{parentPort.on('message',data=>self.onmessage({data}));parentPort.postMessage({type:'ready'});});`;
+const worker=new Worker(source,{eval:true});
+const next=()=>new Promise((resolve,reject)=>{worker.once('message',resolve);worker.once('error',reject);});
+try{
+ assert.equal((await next()).type,'ready');
+ worker.postMessage({type:'packets',events:[packet]});worker.postMessage({type:'build',options,force:true});
+ const result=await next();assert.equal(result.type,'scene');assert.equal(result.result.rendered,1);assert(result.result.batches[0].vertices.length>0);
+ worker.postMessage({type:'build',options,force:true});assert.equal((await next()).result.batches[0].vertices,null);
+}finally{await worker.terminate();}
+console.log('Worker message transport and transferable vertex batches passed');

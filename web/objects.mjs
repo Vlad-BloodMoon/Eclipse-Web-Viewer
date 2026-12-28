@@ -27,14 +27,15 @@ export function textureFaces(data){
  }catch{/* preserve fields present in shorter legacy entries */}
  return faces;
 }
+const bytesEqual=(a,b)=>a===b||!!a&&!!b&&a.length===b.length&&a.every((v,i)=>v===b[i]);
 function color(data){try{const r=new Reader(data);r.take(16);let b;while((b=r.u8())!==0){while(b&128)b=r.u8();r.take(16);}return Array.from(r.take(4),v=>(255-v)/255);}catch{return [.8,.8,.8,1];}}
-function extra(data){try{const r=new Reader(data);let sculpt=false,meshId=null;for(let n=r.u8();n;n--){const k=r.u16(),b=r.bin(4);if(k===0x30||k===0x60){sculpt=true;if(b.length>=17&&(b[16]&7)===5)meshId=hex(b.subarray(0,16));}}return {sculpt,meshId};}catch{return {sculpt:true,meshId:null};}}
+function extra(data){if(!data.length)return {sculpt:false,meshId:null};try{const r=new Reader(data);let sculpt=false,meshId=null;for(let n=r.u8();n;n--){const k=r.u16(),b=r.bin(4);if(k===0x30||k===0x60){sculpt=true;if(b.length>=17&&(b[16]&7)===5)meshId=hex(b.subarray(0,16));}}return {sculpt,meshId};}catch{return {sculpt:true,meshId:null};}}
 function shape(r,compressed){const path=r.u8(),profile=compressed?null:r.u8(),begin=r.u16(),end=r.u16(),args=Array.from(r.take(11)),p=compressed?r.u8():profile;return {path,profile:p,begin,end,args,profileBegin:r.u16(),profileEnd:r.u16(),hollow:r.u16()};}
 const hex=bytes=>Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
 function full(r){const id=r.u32(),state=r.u8(),uuid=hex(r.take(16));r.take(4);const pcode=r.u8();r.take(2);const scale=r.vec(),motion=new Reader(r.bin(1));let pos,rot;const size=motion.b.length;
   if([60,76,124,140].includes(size)){if(size===76||size===140)motion.take(16);pos=motion.vec();motion.take(24);rot=quat(motion.vec());}
   const parent=r.u32();r.u32();const form=shape(r,false),te=r.bin(2);r.bin(1);r.bin(2);r.bin(2);r.bin(1);r.take(4);r.bin(1);r.bin(1);const params=extra(r.bin(1));r.take(32+4+1+4+1+12+12);
-  return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),...params};
+  return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),te,...params};
 }
 function compressed(data){const r=new Reader(data),uuid=hex(r.take(16));const id=r.u32(),pcode=r.u8(),state=r.u8();r.take(6);const scale=r.vec(),pos=r.vec(),rot=quat(r.vec()),flags=r.u32();r.take(16);
   if(flags&128)r.take(12);const parent=flags&32?r.u32():0;
@@ -42,9 +43,10 @@ function compressed(data){const r=new Reader(data),uuid=hex(r.take(16));const id
   if(flags&4){r.str();r.take(4);}if(flags&512)r.str();if(flags&8)r.take(86);
   const start=r.i;for(let n=r.u8();n;n--){r.u16();r.bin(4);}const params=extra(data.subarray(start,r.i));
   if(flags&16)r.take(25);if(flags&256)r.str();const form=shape(r,true),te=r.bin(4);
-  return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),...params};
+  return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),te,...params};
 }
 function terse(data){const r=new Reader(data),id=r.u32();r.u8();if(r.u8())r.take(16);const pos=r.vec();r.take(12);const rot=normalize(Array.from({length:4},()=>r.u16()/65535*2-1));return {id,pos,rot};}
+const sameObject=(a,b)=>a&&a.uuid===b.uuid&&a.state===b.state&&a.pcode===b.pcode&&a.parent===b.parent&&a.sculpt===b.sculpt&&a.meshId===b.meshId&&a.scale.every((v,i)=>v===b.scale[i])&&a.pos.every((v,i)=>Math.abs(v-b.pos[i])<.001)&&a.rot.every((v,i)=>Math.abs(v-b.rot[i])<.0001)&&JSON.stringify(a.form)===JSON.stringify(b.form)&&bytesEqual(a.te,b.te);
 const valid=v=>v?.every(n=>Number.isFinite(n)&&Math.abs(n)<100000);
 export class ObjectStore {
   constructor(){this.items=new Map();this.errors=0;this.limit=15000;}
@@ -53,14 +55,14 @@ export class ObjectStore {
     r.take(10);for(let n=r.u8();n;n--){let o;
       if(msg===12)o=full(r);
       else if(msg===13){r.u32();const blob=r.bin(2);try{o=compressed(blob);}catch{this.errors++;continue;}}
-      else if(msg===15){const blob=r.bin(1),te=r.bin(2);try{o=terse(blob);}catch{this.errors++;continue;}const old=this.items.get(o.id);if(old&&valid(o.pos)){const moved=o.pos.some((v,i)=>Math.abs(v-old.pos[i])>.001)||o.rot.some((v,i)=>Math.abs(v-old.rot[i])>.0001);Object.assign(old,o);if(te.length>4){old.rgba=color(te.subarray(4));old.faces=textureFaces(te.subarray(4));changed=true;}if(moved)changed=true;}continue;}
+      else if(msg===15){const blob=r.bin(1),te=r.bin(2);try{o=terse(blob);}catch{this.errors++;continue;}const old=this.items.get(o.id);if(old&&valid(o.pos)){const moved=o.pos.some((v,i)=>Math.abs(v-old.pos[i])>.001)||o.rot.some((v,i)=>Math.abs(v-old.rot[i])>.0001);Object.assign(old,o);if(te.length>4&&!bytesEqual(old.te,te.subarray(4))){old.te=te.subarray(4);old.rgba=color(old.te);old.faces=textureFaces(old.te);changed=true;}if(moved)changed=true;}continue;}
       else break;
-      if(o&&valid(o.pos)&&valid(o.scale)&&o.scale.every(v=>v>0)&&o.id&&(this.items.has(o.id)||this.items.size<this.limit)){this.items.set(o.id,o);changed=true;}
+      if(o&&valid(o.pos)&&valid(o.scale)&&o.scale.every(v=>v>0)&&o.id&&(this.items.has(o.id)||this.items.size<this.limit)){if(!sameObject(this.items.get(o.id),o)){this.items.set(o.id,o);changed=true;}}
     }
   }catch{this.errors++;}return changed;}
 }
 const qmul=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
-const rotate=(q,v)=>qmul(qmul(q,[...v,0]),[-q[0],-q[1],-q[2],q[3]]).slice(0,3);
+const rotate=(q,v)=>{const [x,y,z,w]=q,[a,b,c]=v,tx=2*(y*c-z*b),ty=2*(z*a-x*c),tz=2*(x*b-y*a);return [a+w*tx+y*tz-z*ty,b+w*ty+z*tx-x*tz,c+w*tz+x*ty-y*tx];};
 const add=(a,b)=>a.map((v,i)=>v+b[i]);
 function world(o,items,depth=0){if(depth>12)return null;if(!o.parent)return {pos:o.pos,rot:o.rot};const p=items.get(o.parent);if(!p||p.pcode!==9)return null;const t=world(p,items,depth+1);return t?{pos:add(t.pos,rotate(t.rot,o.pos)),rot:qmul(t.rot,o.rot)}:null;}
 function prism(n){const points=Array.from({length:n},(_,i)=>{const a=2*Math.PI*i/n+(n===4?Math.PI/4:0),r=n===4?Math.SQRT1_2:.5;return [r*Math.cos(a),r*Math.sin(a)];});const out=[];for(let i=0;i<n;i++){const a=points[i],b=points[(i+1)%n],l=[...a,-.5],m=[...b,-.5],u=[...a,.5],v=[...b,.5];out.push(l,m,v,l,v,u,[0,0,-.5],m,l,[0,0,.5],u,v);}return out;}
@@ -87,7 +89,7 @@ export function buildObjects(store,width,height,{bounds=true,markers=true,agent=
 // Render batches grouped by actual face texture; mesh LODs are decoded by
 // assets.mjs. Unsupported parametric shapes keep the explicit bounds option.
 export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,limit=240000}={}){
- const groups=new Map();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0;
+ const groups=new Map();let rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0;
  const order=[];
  for(const o of store.items.values()){
    const t=world(o,store.items);if(!t)continue;
@@ -110,7 +112,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   let loaded=o.meshId?meshes.get(o.meshId):null;
   if(o.meshId&&!meshes.has(o.meshId)){request('mesh',o.meshId,priority-5);for(const id of new Set((o.faces??[]).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);}
   let geom=av?ball:geometry(o),proxy=false;
-  if(!loaded&&!geom){if(!bounds){skipped++;continue;}geom=box;proxy=true;}
+  if(!loaded&&!geom){if(o.meshId){if(meshes.has(o.meshId))meshUnavailable++;else meshWaiting++;}else if(o.sculpt)sculptBounds++;else shapeBounds++;if(!bounds){skipped++;continue;}if(o.faces?.length&&o.faces.every(f=>f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')){skipped++;continue;}geom=box;proxy=true;}
   const pieces=[];
   if(loaded){for(let i=0;i<loaded.faces.length;i++){const face=loaded.faces[i];if(face)pieces.push({face:i,mesh:face});}}
   else if(geom){
@@ -149,7 +151,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   }
   if(drawn){rendered++;if(proxy)proxies++;else if(loaded)meshCount++;else if(!av)primCount++;}
  }
- return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,errors:store.errors};
+ return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a)})),rendered,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,errors:store.errors};
 }
 
 

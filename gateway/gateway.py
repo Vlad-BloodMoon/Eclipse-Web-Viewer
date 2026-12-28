@@ -7,7 +7,7 @@ from assets import Assets,AssetError,AssetBusy,CONCURRENT_ASSETS,origin as cap_o
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-6'
+VERSION='world-alpha-7'
 
 class GatewayError(Exception): pass
 
@@ -220,6 +220,10 @@ class Session:
 
 class Gateway(http.server.ThreadingHTTPServer):
     daemon_threads=True
+    def handle_error(self,request,client_address):
+        if isinstance(sys.exc_info()[1],(BrokenPipeError,ConnectionAbortedError,ConnectionResetError)):
+            return # browser canceled a local request or disconnected
+        super().handle_error(request,client_address)
     def __init__(self,config,web_dir):
         self.config=config; self.web_dir=web_dir
         self.session=None; self.session_lock=threading.Lock()
@@ -235,7 +239,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
-        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         super().end_headers()
     def list_directory(self,path): self.send_error(404); return None
     def reply(self,status,data):
@@ -264,11 +268,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             try:
                 _,_,_,kind,ident=self.path.split('/')
                 data=session.assets.get(kind,ident)
-                self.send_response(200); self.send_header('Content-Type','image/png' if kind=='texture' else 'application/octet-stream'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
             except AssetBusy: self.reply(503,{'error':'Asset loader busy; retry.'})
             except urllib.error.HTTPError as exc: self.reply(404 if exc.code in (404,410) else 502,{'error':'Grid asset fetch failed.'})
             except (ValueError,AssetError): self.reply(422,{'error':'Asset unavailable or rejected.'})
             except Exception: self.reply(502,{'error':'Asset fetch failed.'})
+            else:
+                try:
+                    self.send_response(200); self.send_header('Content-Type','image/png' if kind=='texture' else 'application/octet-stream'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+                except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError): pass
             return
         if self.path.startswith('/api/'): self.reply(404,{'error':'Unknown endpoint.'}); return
         super().do_GET()
