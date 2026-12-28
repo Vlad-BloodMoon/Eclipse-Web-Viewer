@@ -17,9 +17,12 @@ jobs:
         run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
       - name: Test Rust core
         run: cargo +stable test --locked --manifest-path crates/eclipse-core/Cargo.toml
+      - name: Test local gateway with mock simulator
+        run: python3 -m unittest discover -s gateway -p 'test_*.py'
       - name: Test JavaScript
         run: |
           node --check web/viewer.mjs
+          node --check web/live.mjs
           node scripts/test-math.mjs
       - name: Build static web viewer
         run: bash scripts/build.sh

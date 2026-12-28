@@ -1,5 +1,6 @@
 import { multiply, lookAt, perspective } from './math.mjs';
 import { dimensions, loadTerrain, sceneData } from './terrain.mjs';
+import { activateLive } from './live.mjs';
 
 const canvas = document.querySelector('#scene');
 const status = document.querySelector('#status');
@@ -24,7 +25,7 @@ async function start() {
   const input=document.querySelector('#file');
   const widthInput=document.querySelector('#region-width');
   const sampleButton=document.querySelector('#sample');
-  function uploadScene(source) {
+  function uploadScene(source,reframe=true) {
     const data=sceneData(core);
     const next=device.createBuffer({size:data.vertices.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
     device.queue.writeBuffer(next,0,data.vertices);
@@ -32,7 +33,7 @@ async function start() {
     buffer=next; count=data.count;
     span=Math.max(data.width,data.height,data.max-data.min);
     home={distance:span*1.65,target:[0,(data.min+data.max)/2,0]};
-    initial();
+    if(reframe)initial();
     document.querySelector('#source').textContent=source;
     document.querySelector('#region').textContent=data.width+' × '+data.height+' m';
     document.querySelector('#geometry').textContent=(count/3).toLocaleString()+' triangles · Rust/WASM';
@@ -73,7 +74,7 @@ async function start() {
   let scheduled=false;
   function draw() {
     scheduled=false;
-    if (!alive || !buffer) return;
+    if (!alive) return;
     const dpr=Math.min(window.devicePixelRatio || 1,2);
     const w=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientWidth*dpr)));
     const h=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientHeight*dpr)));
@@ -89,7 +90,7 @@ async function start() {
       colorAttachments:[{view:context.getCurrentTexture().createView(),clearValue:{r:0.075,g:0.105,b:0.16,a:1},loadOp:'clear',storeOp:'store'}],
       depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}
     });
-    pass.setPipeline(pipeline); pass.setBindGroup(0,binding); pass.setVertexBuffer(0,buffer); pass.draw(count); pass.end();
+    if(buffer&&count){pass.setPipeline(pipeline); pass.setBindGroup(0,binding); pass.setVertexBuffer(0,buffer); pass.draw(count);} pass.end();
     device.queue.submit([encoder.finish()]);
   }
   function invalidate(){ if (!scheduled && alive) {scheduled=true;requestAnimationFrame(draw);} }
@@ -123,5 +124,6 @@ async function start() {
   sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
   invalidate();
+  activateLive(core,{uploadScene,invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){buffer?.destroy();buffer=null;count=0;document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});

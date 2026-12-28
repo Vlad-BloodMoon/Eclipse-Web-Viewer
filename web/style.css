@@ -10,3 +10,5 @@ aside{background:#1b202c;padding:22px}h2{font-size:16px;margin:0 0 12px}p{font-s
 @media(max-width:700px){main{grid-template-columns:1fr}canvas{height:55vh;min-height:280px}aside{padding:16px}.mode{display:none}header{padding:14px}}
 
 aside{min-width:0}aside label{display:block;color:#a8b4ca;font-size:12px;margin:12px 0 5px}aside input{display:block;width:100%;min-width:0;padding:8px;background:#101722;color:#ecedf3;border:1px solid #49546a;border-radius:6px;font:inherit;font-size:12px}aside input[type=file]{padding:6px}aside button{margin-top:9px}dd{overflow-wrap:anywhere}footer a{color:#d2dceb}
+
+aside select{width:100%;padding:8px;background:#101722;color:#ecedf3;border:1px solid #49546a;border-radius:6px}aside .warning{color:#f5bf9e;line-height:1.55}aside .warning input{display:inline;width:auto;margin-right:5px}aside hr{border:0;border-bottom:1px solid #323a4b;margin:20px 0}#live-status{color:#e8c2ca}#login-uri{overflow-wrap:anywhere}#terrain-progress{color:#b9daca}

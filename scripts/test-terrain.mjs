@@ -26,3 +26,18 @@ view.setFloat32(0,NaN,true);
 assert.throws(()=>loadTerrain(core,raw,256,256));
 assert.equal(sceneData(core).count,255*255*6);
 console.log('Protocol fixture and R32 browser/WASM import verified.');
+
+// Same LayerData fixture used by the mock UDP simulator.
+assert.equal(core.live_terrain_begin(512,256),1);
+const packet=Buffer.from('CAEQTBEAAMhBAAAAJhA=','base64');
+const pointer=core.terrain_prepare_input(packet.length);
+new Uint8Array(core.memory.buffer,pointer,packet.length).set(packet);
+assert.equal(core.live_terrain_push(76),1);
+assert.equal(core.live_terrain_received(),256);
+assert.ok(core.live_terrain_rebuild()>0);
+scene=sceneData(core);
+assert.equal(scene.width,512);
+assert.equal(scene.height,256);
+assert.equal(scene.min,25);
+assert.equal(scene.max,25);
+console.log('Live packet terrain reconstruction verified.');

@@ -2,7 +2,7 @@
 
 A browser-native, open-source 3D viewer for OpenSimulator. The goal is to keep rendering, geometry decoding and asset processing on the user's device, not on grid infrastructure.
 
-**Status: offline proof of concept.** This is not yet a working OpenSimulator viewer. The offline terrain preview uses an imported Aurora/Eclipse land LayerData decoder and OpenSimulator R32 files. WebGPU renders the actual height samples locally. The initial scene is a synthetic protocol fixture, not a live region. It has no grid login, relay, asset fetching, avatar, voice or video streaming.
+**Status: offline proof of concept.** This is not yet a working OpenSimulator viewer. The offline terrain preview uses an imported Aurora/Eclipse land LayerData decoder and OpenSimulator R32 files. WebGPU renders the actual height samples locally. The initial scene is a synthetic protocol fixture, not a live region. The local test gateway supports XML-RPC login, a minimal LLUDP circuit, region handshake and live land packets; it is not yet a full viewer. No asset fetching, avatar rendering, movement controls, chat, CAPS, voice or video streaming. The public Pages demo remains offline.
 
 ## Build and run
 
@@ -35,3 +35,7 @@ The terrain decoder is imported from the public upstream Aurora revision identic
 ## License
 
 GNU GPL v3. See [LICENSE](LICENSE).
+
+## Local live terrain test
+
+The Windows Gateway workflow builds a downloadable standalone package, including the static WASM viewer. Extract the archive and follow `README-WINDOWS.txt`. For development with Python 3.12 or newer, run `python gateway/gateway.py --login-uri https://grid.example:8002/ --sim-ip 203.0.113.10` after building `dist/`. The gateway binds only to 127.0.0.1 and requires an explicit simulator allowlist. HTTPS login is preferred; an unencrypted legacy HTTP login requires both the command-line opt-in and explicit browser consent. Use a disposable test avatar, never production credentials on HTTP. No credentials in logs, URL or browser storage. The gateway has been exercised against a local mock XML-RPC/UDP simulator, not a live grid. HTTP polling is a provisional local transport; production needs a separate security and performance review before any public deployment.

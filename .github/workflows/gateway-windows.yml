@@ -1,0 +1,43 @@
+name: Build Local Windows Gateway
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'gateway/**'
+      - 'crates/**'
+      - 'web/**'
+      - 'scripts/**'
+      - '.github/workflows/gateway-windows.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s gateway -p 'test_*.py'
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - run: cargo test --locked --manifest-path crates/eclipse-core/Cargo.toml
+      - run: bash scripts/build.sh
+      - run: node scripts/test-terrain.mjs
+      - run: python -m pip install pyinstaller==6.16.0
+      - run: python -m PyInstaller --noconfirm --clean --onedir --name EclipseGateway --distpath package gateway/gateway.py
+      - name: Bundle compiled browser client
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/EclipseGateway/web | Out-Null
+          Copy-Item dist/* package/EclipseGateway/web/ -Recurse
+          Copy-Item gateway/README-WINDOWS.txt package/EclipseGateway/
+          & package/EclipseGateway/EclipseGateway.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Eclipse-Gateway-Windows-x64
+          path: package/EclipseGateway/
+          retention-days: 14

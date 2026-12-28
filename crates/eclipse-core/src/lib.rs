@@ -17,7 +17,12 @@ struct Scene {
     max: f32,
 }
 
-thread_local! { static SCENE: RefCell<Scene> = RefCell::new(Scene::default()); }
+#[derive(Default)]
+struct LiveTerrain { width:usize, height:usize, samples:Vec<f32>, received:usize }
+thread_local! {
+    static SCENE: RefCell<Scene> = RefCell::new(Scene::default());
+    static LIVE: RefCell<LiveTerrain> = RefCell::new(LiveTerrain::default());
+}
 
 fn valid_height(h: f32) -> bool { h.is_finite() && (-4096.0..=4096.0).contains(&h) }
 
@@ -29,12 +34,17 @@ fn sample_axis(size: usize) -> Vec<usize> {
 }
 
 fn build_mesh(heights: &[f32], width: usize, height: usize) -> Option<Scene> {
+    build_mesh_inner(heights,width,height,false)
+}
+
+fn build_mesh_inner(heights: &[f32], width: usize, height: usize, partial: bool) -> Option<Scene> {
     if width < 2 || height < 2 || width > MAX_REGION || height > MAX_REGION
-        || heights.len() != width.checked_mul(height)? || !heights.iter().copied().all(valid_height) {
+        || heights.len() != width.checked_mul(height)? || !heights.iter().copied().all(|h| valid_height(h) || partial && h.is_nan()) {
         return None;
     }
-    let min = heights.iter().copied().fold(f32::INFINITY, f32::min);
-    let max = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let min = heights.iter().copied().filter(|h|h.is_finite()).fold(f32::INFINITY, f32::min);
+    let max = heights.iter().copied().filter(|h|h.is_finite()).fold(f32::NEG_INFINITY, f32::max);
+    if !min.is_finite() || !max.is_finite() { return None; }
     let xs = sample_axis(width);
     let ys = sample_axis(height);
     let mut vertices = Vec::with_capacity((xs.len()-1)*(ys.len()-1)*6*6);
@@ -44,8 +54,9 @@ fn build_mesh(heights: &[f32], width: usize, height: usize) -> Option<Scene> {
         let h=sample(x,y);
         let x0=x.saturating_sub(1); let x1=(x+1).min(width-1);
         let y0=y.saturating_sub(1); let y1=(y+1).min(height-1);
-        let dx=(sample(x1,y)-sample(x0,y))/(x1-x0) as f32;
-        let dy=(sample(x,y1)-sample(x,y0))/(y1-y0) as f32;
+        let safe=|a,b| {let v=sample(a,b);if v.is_finite(){v}else{h}};
+        let dx=(safe(x1,y)-safe(x0,y))/(x1-x0) as f32;
+        let dy=(safe(x,y1)-safe(x,y0))/(y1-y0) as f32;
         let norm=(dx*dx+dy*dy+1.0).sqrt();
         let shade=(0.45+0.55*((-dx*0.35+0.82-dy*0.44)/norm).max(0.0)).min(1.0);
         let t=((h-min)/scale).clamp(0.0,1.0);
@@ -60,11 +71,15 @@ fn build_mesh(heights: &[f32], width: usize, height: usize) -> Option<Scene> {
     };
     for y in ys.windows(2) {
         for x in xs.windows(2) {
-            for (a,b) in [(x[0],y[0]),(x[1],y[0]),(x[1],y[1]),(x[0],y[0]),(x[1],y[1]),(x[0],y[1])] {
+            let corners=[(x[0],y[0]),(x[1],y[0]),(x[1],y[1]),(x[0],y[1])];
+            if corners.iter().any(|&(a,b)| !sample(a,b).is_finite()) { continue; }
+            for i in [0,1,2,0,2,3] {
+                let (a,b)=corners[i];
                 vertices.extend_from_slice(&vertex(a,b));
             }
         }
     }
+    if vertices.is_empty() {return None;}
     Some(Scene { vertices,width,height,min,max,..Scene::default() })
 }
 
@@ -159,6 +174,47 @@ pub extern "C" fn scene_min_height() -> f32 { SCENE.with(|s| s.borrow().min) }
 #[no_mangle]
 pub extern "C" fn scene_max_height() -> f32 { SCENE.with(|s| s.borrow().max) }
 
+
+/// Begin a fresh region; missing samples are never displayed as false terrain.
+#[no_mangle]
+pub extern "C" fn live_terrain_begin(width:usize,height:usize)->usize {
+    if width<256 || height<256 || width>MAX_REGION || height>MAX_REGION || width%256!=0 || height%256!=0 {return 0;}
+    LIVE.with(|state| *state.borrow_mut()=LiveTerrain{width,height,samples:vec![f32::NAN;width*height],received:0});
+    1
+}
+#[no_mangle]
+pub extern "C" fn live_terrain_push(layer:u8)->usize {
+    let input=SCENE.with(|s|std::mem::take(&mut s.borrow_mut().input));
+    if input.len()>65536 {return 0;}
+    let patches=terrain_protocol::decode_land_layer(layer,&input);
+    LIVE.with(|state| {
+        let mut s=state.borrow_mut();
+        let mut accepted=0;
+        for p in patches {
+            let size=p.size as usize;
+            let x=p.x as usize*size; let y=p.y as usize*size;
+            if x+size>s.width || y+size>s.height || p.heights.len()!=size*size || !p.heights.iter().copied().all(valid_height) {continue;}
+            for row in 0..size {for col in 0..size {
+                let i=(y+row)*s.width+x+col;
+                if s.samples[i].is_nan(){s.received+=1;}
+                s.samples[i]=p.heights[row*size+col];
+            }}
+            accepted+=1;
+        }
+        accepted
+    })
+}
+#[no_mangle]
+pub extern "C" fn live_terrain_received()->usize {LIVE.with(|s|s.borrow().received)}
+#[no_mangle]
+pub extern "C" fn live_terrain_rebuild()->usize {
+    let scene=LIVE.with(|s|{
+        let s=s.borrow();
+        build_mesh_inner(&s.samples,s.width,s.height,true)
+    });
+    scene.map_or(0,replace)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +247,23 @@ mod tests {
         assert!(decode_r32(&bytes,128,1024).is_none());
         bytes[..4].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_r32(&bytes,256,512).is_none());
+    }
+    #[test]
+    fn live_packets_stitch_without_fabricating_missing_heights() {
+        assert_eq!(live_terrain_begin(256,256),1);
+        let fixture=fixture_segment(0,0,20.);
+        let ptr=terrain_prepare_input(fixture.len());
+        // SAFETY: this test owns the calling thread and copies exactly the allocated input.
+        unsafe {std::ptr::copy_nonoverlapping(fixture.as_ptr(),ptr,fixture.len());}
+        assert_eq!(live_terrain_push(b'L'),1);
+        assert_eq!(live_terrain_received(),256);
+        assert_eq!(live_terrain_rebuild(),15*15*6);
+        assert_eq!(scene_width(),256);
+        assert_eq!(scene_height(),256);
+        let ptr=terrain_prepare_input(fixture.len());
+        unsafe {std::ptr::copy_nonoverlapping(fixture.as_ptr(),ptr,fixture.len());}
+        assert_eq!(live_terrain_push(b'L'),1);
+        assert_eq!(live_terrain_received(),256);
     }
     #[test]
     fn input_is_bounded_and_invalid_import_keeps_current_scene() {

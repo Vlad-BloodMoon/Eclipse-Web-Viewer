@@ -1,0 +1,105 @@
+import base64, hashlib, http.client, json, pathlib, socket, struct, tempfile, threading, time, unittest, uuid
+from xmlrpc.server import SimpleXMLRPCServer
+import lludp as udp
+import gateway
+
+def patch_fixture():
+    bits=[]
+    def put(v,n):
+        for byte in range((n+7)//8):
+            k=min(n-byte*8,8)
+            bits.extend((v>>(byte*8+bit))&1 for bit in reversed(range(k)))
+    put(264,16);put(16,8);put(76,8)
+    put(0x11,8);put(struct.unpack('<I',struct.pack('<f',25.))[0],32);put(0,16);put(0,10)
+    put(2,2);put(97,8)
+    data=bytearray((len(bits)+7)//8)
+    for i,b in enumerate(bits):data[i//8]|=b<<(7-i%8)
+    return bytes(data)
+
+class Tests(unittest.TestCase):
+    def test_packet_roundtrip_and_bounds(self):
+        packet=udp.frame(udp.HANDSHAKE,b'\0'*1024,44,True,True)
+        flags,seq,msg,body,acks=udp.parse(packet)
+        self.assertEqual((flags,seq,msg,body,acks),(udp.ZERO|udp.RELIABLE,44,udp.HANDSHAKE,b'\0'*1024,[]))
+        tail=bytes([packet[0]|udp.ACK])+packet[1:]+struct.pack('>II',5,9)+b'\x02'
+        self.assertEqual(udp.parse(tail)[-1],[5,9])
+        self.assertEqual(udp.ack_ids(b'\x02'+struct.pack('<II',5,9)),[5,9])
+        for bad in [b'',b'\x80'+b'\0'*6,bytes([udp.ACK])+b'\0'*5+b'\xff',b'\x80'+b'\0'*5+b'\0'*600]:
+            with self.assertRaises(ValueError):udp.parse(bad)
+
+    def test_real_http_xmlrpc_udp_and_logout(self):
+        agent,session=uuid.uuid4(),uuid.uuid4()
+        sim=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);sim.bind(('127.0.0.1',0));sim.settimeout(.2)
+        simport=sim.getsockname()[1];seen=set();stop=threading.Event();errors=[]
+        def mock_sim():
+            seq=100
+            def send(addr,msg,body,reliable=False,zero=False):
+                nonlocal seq
+                seq+=1;sim.sendto(udp.frame(msg,body,seq,reliable,zero),addr)
+            try:
+                while not stop.is_set():
+                    try: data,addr=sim.recvfrom(8192)
+                    except socket.timeout: continue
+                    flags,s,msg,body,_=udp.parse(data)
+                    seen.add(msg)
+                    if flags&udp.RELIABLE:send(addr,udp.PACKET_ACK,b'\x01'+struct.pack('<I',s))
+                    if msg==udp.USE_CIRCUIT:
+                        assert body==struct.pack('<I',123)+session.bytes+agent.bytes
+                        name=b'Mock Region\0'
+                        handshake=struct.pack('<IBB',0,13,len(name))+name+uuid.uuid4().bytes+b'\0'+struct.pack('<f',20.)
+                        send(addr,udp.HANDSHAKE,handshake,True,True)
+                    elif msg==udp.MOVEMENT:
+                        assert body==agent.bytes+session.bytes+struct.pack('<I',123)
+                        send(addr,udp.MOVEMENT_COMPLETE,agent.bytes+session.bytes+struct.pack('<3f',128.,128.,25.),True)
+                    elif msg==udp.HANDSHAKE_REPLY:
+                        fixture=patch_fixture()
+                        send(addr,udp.LAYER_DATA,bytes([76])+struct.pack('<H',len(fixture))+fixture,True)
+                    elif msg==udp.LOGOUT:
+                        assert body==agent.bytes+session.bytes
+                        return
+            except Exception as e:errors.append(str(e))
+        thread=threading.Thread(target=mock_sim,daemon=True);thread.start()
+        login=SimpleXMLRPCServer(('127.0.0.1',0),logRequests=False)
+        def handle(params):
+            assert params['first']=='Test' and params['last']=='Resident'
+            assert params['passwd']=='$1$'+hashlib.md5(b'synthetic-password').hexdigest()
+            return dict(login='true',sim_ip='127.0.0.1',sim_port=simport,agent_id=str(agent),session_id=str(session),circuit_code=123,region_size_x=512,region_size_y=256)
+        login.register_function(handle,'login_to_simulator')
+        lt=threading.Thread(target=login.serve_forever,daemon=True);lt.start()
+        config=gateway.parse_config(['--login-uri','http://127.0.0.1:'+str(login.server_address[1])+'/', '--sim-ip','127.0.0.1','--port-range',f'{simport}-{simport}','--port','0'])
+        with tempfile.TemporaryDirectory() as temp:
+            path=pathlib.Path(temp);(path/'index.html').write_text('test')
+            server=gateway.Gateway(config,path)
+            gt=threading.Thread(target=server.serve_forever,daemon=True);gt.start()
+            def call(method,path,body=None,token=None,origin=None):
+                connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
+                headers={'Origin':origin or server.origin}
+                if token:headers['Authorization']='Bearer '+token
+                if body is not None:headers['Content-Type']='application/json';body=json.dumps(body)
+                connection.request(method,path,body,headers);res=connection.getresponse();data=json.loads(res.read());connection.close()
+                return res.status,data
+            try:
+                self.assertEqual(call('GET','/api/events')[0],401)
+                self.assertEqual(call('POST','/api/login',{},origin='https://unrelated.example')[0],403)
+                status,result=call('POST','/api/login',{'first':'Test','last':'Resident','password':'synthetic-password'})
+                self.assertEqual(status,200,result)
+                self.assertEqual((result['width'],result['height']),(512,256));token=result['key']
+                deadline=time.monotonic()+5;events=[]
+                while time.monotonic()<deadline:
+                    _,response=call('GET','/api/events',token=token);events+=response['events']
+                    if any(e['type']=='terrain' for e in events) and any(e['type']=='status' and 'movement confirmed' in e['message'] for e in events): break
+                    time.sleep(.05)
+                self.assertTrue(any(e['type']=='region' and e['name']=='Mock Region' and e['water']==20. for e in events),events)
+                terrain=next(e for e in events if e['type']=='terrain')
+                self.assertEqual((terrain['layer'],base64.b64decode(terrain['data'])),(76,patch_fixture()))
+                self.assertEqual(call('POST','/api/logout',token=token)[0],200)
+                thread.join(timeout=3)
+                self.assertIn(udp.LOGOUT,seen)
+                self.assertIn(udp.HANDSHAKE_REPLY,seen)
+                self.assertFalse(errors,errors)
+            finally:
+                if server.session:server.session.stop.set();server.session.thread.join(timeout=3)
+                server.shutdown();server.server_close();stop.set()
+                thread.join(timeout=1);sim.close();login.shutdown();login.server_close()
+
+if __name__=='__main__': unittest.main()

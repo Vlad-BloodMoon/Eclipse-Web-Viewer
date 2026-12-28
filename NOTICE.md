@@ -24,3 +24,5 @@ No artwork, avatars or region assets are imported from those viewers.
 The R32 reader is an original implementation of the format documented by
 [OpenSimulator RAW32.cs](https://github.com/opensim/opensim/blob/master/OpenSim/Region/CoreModules/World/Terrain/FileLoaders/RAW32.cs):
 row-major little-endian 32-bit floating-point heights, no dimension header.
+
+The local gateway LLUDP framing and message layout are independent Python implementations following the publicly available Firestorm/Second Life message templates and Aurora's packet framing reference. Original upstream copyright remains with its respective authors; no proprietary assets were copied.

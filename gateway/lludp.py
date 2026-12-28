@@ -1,0 +1,103 @@
+"""Minimal LLUDP framing and circuit control for the local terrain preview.
+Reference: public Firestorm/Second Life message_template.msg and Aurora packet.rs.
+No rendering, assets or packet forwarding to arbitrary destinations.
+"""
+import struct
+
+ZERO, RELIABLE, RESENT, ACK = 0x80, 0x40, 0x20, 0x10
+USE_CIRCUIT = ('low', 3)
+MOVEMENT = ('low', 249)
+MOVEMENT_COMPLETE = ('low', 250)
+HANDSHAKE = ('low', 148)
+HANDSHAKE_REPLY = ('low', 149)
+THROTTLE = ('low', 81)
+LOGOUT = ('low', 252)
+LOGOUT_REPLY = ('low', 253)
+PACKET_ACK = ('low', 0xfffb)
+START_PING, COMPLETE_PING = ('high', 1), ('high', 2)
+AGENT_UPDATE, LAYER_DATA = ('high', 4), ('high', 11)
+
+def encode_id(msg):
+    kind, number = msg
+    if kind == 'high': return bytes([number])
+    if kind == 'medium': return bytes([255, number])
+    if kind == 'low': return b'\xff\xff' + struct.pack('>H', number)
+    raise ValueError('bad message id')
+
+def zero_encode(data):
+    out = bytearray()
+    i = 0
+    while i < len(data):
+        if data[i]:
+            out.append(data[i]); i += 1
+        else:
+            n = 1
+            while i+n < len(data) and data[i+n] == 0 and n < 255: n += 1
+            out.extend((0,n)); i += n
+    return bytes(out)
+
+def zero_decode(data):
+    out = bytearray()
+    i = 0
+    while i < len(data):
+        value = data[i]; i += 1
+        if value:
+            out.append(value)
+        else:
+            while True:
+                if i == len(data): raise ValueError('truncated zero run')
+                n = data[i]; i += 1
+                out.extend(b'\0' * (n or 256))
+                if len(out) > 65536: raise ValueError('expanded packet too large')
+                if n: break
+        if len(out)>65536: raise ValueError('expanded packet too large')
+    return bytes(out)
+
+def frame(msg, body, seq, reliable=False, zero=False):
+    payload = encode_id(msg)+body
+    flags = RELIABLE if reliable else 0
+    if zero:
+        encoded = zero_encode(payload)
+        if len(encoded)<len(payload):
+            payload=encoded; flags|=ZERO
+    return bytes([flags])+struct.pack('>I',seq)+b'\0'+payload
+
+def parse(packet):
+    if len(packet)<7 or len(packet)>8192: raise ValueError('bad datagram size')
+    flags=packet[0]; seq=struct.unpack_from('>I',packet,1)[0]; extra=packet[5]
+    end=len(packet); acks=[]
+    if flags & ACK:
+        count=packet[-1]; start=end-1-4*count
+        if start<7: raise ValueError('bad ack tail')
+        acks=list(struct.unpack_from('>'+('I'*count),packet,start)); end=start
+    data=packet[6:end]
+    if flags & ZERO: data=zero_decode(data)
+    if not data: raise ValueError('missing message id')
+    if data[0]!=255: msg=('high',data[0]); n=1
+    elif len(data)>=2 and data[1]!=255: msg=('medium',data[1]); n=2
+    elif len(data)>=4: msg=('low',struct.unpack_from('>H',data,2)[0]); n=4
+    else: raise ValueError('truncated message id')
+    if n+extra>len(data): raise ValueError('bad extra header')
+    return flags,seq,msg,data[n+extra:],acks
+
+def ack_ids(body):
+    if not body or len(body)!=1+body[0]*4: return []
+    return list(struct.unpack_from('<'+('I'*body[0]),body,1))
+
+def use_circuit(code, session, agent):
+    return struct.pack('<I',code)+session.bytes+agent.bytes
+
+def agent_movement(code, agent, session):
+    return agent.bytes+session.bytes+struct.pack('<I',code)
+
+def agent_throttle(code, agent, session):
+    return agent_movement(code,agent,session)+struct.pack('<IB7f',0,28,64000.,128000.,1000.,1000.,64000.,8000.,8000.)
+
+def agent_update(agent, session, position):
+    return agent.bytes+session.bytes+struct.pack('<6fB12ffIB',*([0.]*6),0,*position,1.,0.,0.,0.,1.,0.,0.,0.,1.,256.,0,0)
+
+def terrain_body(body):
+    if len(body)<3: return None
+    size=struct.unpack_from('<H',body,1)[0]
+    if body[0] not in (ord('L'),ord('M')) or size!=len(body)-3: return None
+    return body[0],body[3:]

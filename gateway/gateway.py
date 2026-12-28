@@ -1,0 +1,282 @@
+"""Eclipse Gateway: single local test session; does not expose a public relay."""
+import argparse, base64, collections, hashlib, http.server, ipaddress, json, math
+import pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client
+import lludp as udp
+
+MAX_RESPONSE=2*1024*1024
+MAX_REGION=2048
+MAX_EVENTS=1024
+VERSION='terrain-alpha-1'
+
+class GatewayError(Exception): pass
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+def dimension(value):
+    n=int(value)
+    if n<256 or n>MAX_REGION or n%256: raise GatewayError('Unsupported region dimensions.')
+    return n
+
+def authenticate(config, data):
+    first=str(data.get('first','')).strip(); last=str(data.get('last','')).strip()
+    password=data.get('password','')
+    start=str(data.get('start','last')).strip()
+    if not (first and last and len(first)<=64 and len(last)<=64 and isinstance(password,str) and 1<=len(password)<=256):
+        raise GatewayError('Enter your avatar first name, last name and password.')
+    if start not in ('last','home'): raise GatewayError('Choose last location or home.')
+    if config.insecure and data.get('allowInsecure') is not True:
+        raise GatewayError('HTTP grid login is unencrypted. Explicit consent is required.')
+    # OpenSimulator's legacy login uses a password-equivalent MD5 hash, not
+    # a transport-security mechanism. Never log the password or hash.
+    hashed='$1$'+hashlib.md5(password.encode('utf-8'),usedforsecurity=False).hexdigest()
+    params={'first':first,'last':last,'passwd':hashed,'start':start,
+        'channel':'Eclipse Web Viewer','version':VERSION,'platform':'win',
+        'mac':'','id0':'','agree_to_tos':False,'read_critical':False,
+        'last_exec_event':0,'options':[]}
+    body=xmlrpc.client.dumps((params,),methodname='login_to_simulator',allow_none=False).encode()
+    opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
+    request=urllib.request.Request(config.login_uri,body,{'Content-Type':'text/xml','User-Agent':'Eclipse-Web-Viewer/'+VERSION})
+    try:
+        with opener.open(request,timeout=12) as res:
+            content=res.read(MAX_RESPONSE+1)
+        if len(content)>MAX_RESPONSE or b'<!DOCTYPE' in content.upper() or b'<!ENTITY' in content.upper():
+            raise GatewayError('Grid login response rejected.')
+        result=xmlrpc.client.loads(content)[0][0]
+    except GatewayError: raise
+    except Exception: raise GatewayError('Grid login request failed or returned invalid XML-RPC.') from None
+    if not isinstance(result,dict) or str(result.get('login','')).lower() not in ('true','1'):
+        raise GatewayError('Grid refused login. Check credentials, location or grid restrictions.')
+    try:
+        ip=str(ipaddress.IPv4Address(result['sim_ip']))
+        port=int(result['sim_port'])
+        agent=uuid.UUID(str(result['agent_id'])); session=uuid.UUID(str(result['session_id']))
+        code=int(result['circuit_code']) & 0xffffffff
+        width=dimension(result.get('region_size_x',256)); height=dimension(result.get('region_size_y',256))
+        if agent.int==0 or session.int==0 or code==0: raise ValueError()
+    except GatewayError: raise
+    except Exception: raise GatewayError('Grid returned missing or invalid circuit information.') from None
+    if ip not in config.sim_ips or not any(lo<=port<=hi for lo,hi in config.port_ranges):
+        raise GatewayError('Grid returned a simulator outside the configured IP/port allowlist. No UDP connection was made.')
+    return (ip,port), agent,session,code,width,height
+
+class Session:
+    def __init__(self, info):
+        self.address,self.agent,self.session,self.code,self.width,self.height=info
+        self.key=secrets.token_urlsafe(32)
+        self.lock=threading.Lock(); self.events=collections.deque(); self.layers_dropped=0
+        self.last_poll=time.monotonic(); self.stop=threading.Event()
+        self.thread=None; self.closed=False
+        self.seq=0; self.pending={}; self.seen=collections.OrderedDict()
+        self.started=time.monotonic(); self.last_rx=self.started; self.last_update=0.
+        self.handshake=False; self.movement=False; self.position=(self.width/2.,self.height/2.,25.)
+        self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        self.sock.connect(self.address); self.sock.settimeout(.2)
+
+    def event(self,kind,**data):
+        with self.lock:
+            if len(self.events)>=MAX_EVENTS:
+                self.events.popleft(); self.layers_dropped+=1
+            self.events.append(dict(type=kind,**data))
+
+    def poll(self):
+        with self.lock:
+            self.last_poll=time.monotonic()
+            events=[self.events.popleft() for _ in range(min(128,len(self.events)))]
+            return {'events':events,'closed':self.closed,'dropped':self.layers_dropped}
+
+    def send(self,msg,body,reliable=False,zero=False):
+        self.seq=(self.seq+1)&0xffffffff
+        packet=udp.frame(msg,body,self.seq,reliable,zero)
+        self.sock.send(packet)
+        if reliable: self.pending[self.seq]=(packet,time.monotonic(),0,msg)
+        return self.seq
+
+    def start_movement(self):
+        if not self.movement:
+            self.movement=True
+            self.send(udp.MOVEMENT,udp.agent_movement(self.code,self.agent,self.session),True)
+            self.send(udp.THROTTLE,udp.agent_throttle(self.code,self.agent,self.session),True,True)
+            self.event('status',message='Circuit established; entering region.')
+
+    def ack(self, seq):
+        entry=self.pending.pop(seq,None)
+        if entry and entry[3]==udp.USE_CIRCUIT: self.start_movement()
+
+    def receive(self, packet):
+        try: flags,seq,msg,body,acks=udp.parse(packet)
+        except (ValueError,struct.error): return
+        self.last_rx=time.monotonic()
+        for a in acks: self.ack(a)
+        if flags & udp.RELIABLE:
+            self.send(udp.PACKET_ACK,b'\x01'+struct.pack('<I',seq))
+            if seq in self.seen: return
+            self.seen[seq]=True
+            if len(self.seen)>4096: self.seen.popitem(last=False)
+        if msg==udp.PACKET_ACK:
+            for a in udp.ack_ids(body): self.ack(a)
+        elif msg==udp.START_PING and body:
+            self.send(udp.COMPLETE_PING,body[:1])
+        elif msg==udp.HANDSHAKE and len(body)>=6:
+            name_len=body[5]; name_end=6+name_len
+            if name_end+21>len(body): return
+            name=body[6:name_end].rstrip(b'\0').decode('utf-8','replace')[:128]
+            water=struct.unpack_from('<f',body,name_end+17)[0]
+            self.start_movement()
+            if not self.handshake:
+                self.handshake=True
+                self.send(udp.HANDSHAKE_REPLY,self.agent.bytes+self.session.bytes+struct.pack('<I',0),True,True)
+                self.event('region',name=name,water=water if math.isfinite(water) else None)
+        elif msg==udp.MOVEMENT_COMPLETE and len(body)>=44 and body[:32]==self.agent.bytes+self.session.bytes:
+            pos=struct.unpack_from('<3f',body,32)
+            if all(math.isfinite(v) for v in pos): self.position=pos
+            self.event('status',message='Agent movement confirmed by simulator.')
+        elif msg==udp.LAYER_DATA:
+            layer=udp.terrain_body(body)
+            if layer:
+                self.event('terrain',layer=layer[0],data=base64.b64encode(layer[1]).decode('ascii'))
+        elif msg==udp.LOGOUT_REPLY:
+            self.stop.set()
+
+    def run(self):
+        try:
+            self.send(udp.USE_CIRCUIT,udp.use_circuit(self.code,self.session,self.agent),True)
+            self.event('status',message='Grid login accepted; waiting for simulator circuit.')
+            while not self.stop.is_set():
+                now=time.monotonic()
+                with self.lock: idle=now-self.last_poll
+                if idle>30 or now-self.last_rx>30:
+                    self.event('status',message='Session timed out.'); break
+                for seq,(packet,when,retries,msg) in list(self.pending.items()):
+                    if now-when<2.: continue
+                    if retries>=3:
+                        self.pending.pop(seq,None)
+                        if msg in (udp.USE_CIRCUIT,udp.MOVEMENT,udp.HANDSHAKE_REPLY): raise GatewayError('Simulator did not acknowledge a required circuit message.')
+                        continue
+                    resent=bytes([packet[0]|udp.RESENT])+packet[1:]
+                    self.sock.send(resent); self.pending[seq]=(packet,now,retries+1,msg)
+                if self.handshake and now-self.last_update>=2.:
+                    self.send(udp.AGENT_UPDATE,udp.agent_update(self.agent,self.session,self.position),zero=True)
+                    self.last_update=now
+                try: packet=self.sock.recv(8192)
+                except socket.timeout: continue
+                self.receive(packet)
+        except (OSError,GatewayError,struct.error):
+            self.event('status',message='Simulator circuit ended or timed out.')
+        finally:
+            try: self.send(udp.LOGOUT,self.agent.bytes+self.session.bytes,True)
+            except OSError: pass
+            self.sock.close()
+            self.event('status',message='Local session closed.')
+            with self.lock: self.closed=True
+
+    def start(self):
+        self.thread=threading.Thread(target=self.run,daemon=True); self.thread.start()
+
+class Gateway(http.server.ThreadingHTTPServer):
+    daemon_threads=True
+    def __init__(self,config,web_dir):
+        self.config=config; self.web_dir=web_dir
+        self.session=None; self.session_lock=threading.Lock()
+        super().__init__(('127.0.0.1',config.port),Handler)
+        self.origin=f'http://127.0.0.1:{self.server_port}'
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    extensions_map={**http.server.SimpleHTTPRequestHandler.extensions_map,'.wasm':'application/wasm','.mjs':'text/javascript'}
+    def __init__(self,*args,**kwargs):
+        server=args[2]
+        super().__init__(*args,directory=str(server.web_dir),**kwargs)
+    def log_message(self,*args): pass # no request body, tokens or access log
+    def end_headers(self):
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        super().end_headers()
+    def list_directory(self,path): self.send_error(404); return None
+    def reply(self,status,data):
+        body=json.dumps(data,ensure_ascii=True,allow_nan=False).encode()
+        self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
+    def trusted(self,post=False):
+        if self.headers.get('Host')!=f'127.0.0.1:{self.server.server_port}': return False
+        origin=self.headers.get('Origin')
+        if post and origin!=self.server.origin: return False
+        if origin is not None and origin!=self.server.origin: return False
+        return True
+    def authorized(self):
+        s=self.server.session
+        return s if s and secrets.compare_digest(self.headers.get('Authorization',''),'Bearer '+s.key) else None
+    def do_GET(self):
+        if not self.trusted(): self.reply(403,{'error':'Local gateway only.'}); return
+        if self.path=='/api/config':
+            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure}); return
+        if self.path=='/api/events':
+            session=self.authorized()
+            if not session: self.reply(401,{'error':'No session.'}); return
+            self.reply(200,session.poll()); return
+        if self.path.startswith('/api/'): self.reply(404,{'error':'Unknown endpoint.'}); return
+        super().do_GET()
+    def do_POST(self):
+        if not self.trusted(True): self.reply(403,{'error':'Local gateway only.'}); return
+        if self.path=='/api/logout':
+            session=self.authorized()
+            if not session: self.reply(401,{'error':'No session.'}); return
+            session.stop.set(); self.reply(200,{'ok':True}); return
+        if self.path!='/api/login': self.reply(404,{'error':'Unknown endpoint.'}); return
+        try:
+            n=int(self.headers.get('Content-Length','0'))
+            if not 0<n<=4096 or self.headers.get_content_type()!='application/json': raise ValueError()
+            data=json.loads(self.rfile.read(n))
+            if not isinstance(data,dict): raise ValueError()
+        except (ValueError,UnicodeError): self.reply(400,{'error':'Invalid login request.'}); return
+        with self.server.session_lock:
+            if self.server.session and not self.server.session.closed:
+                self.reply(409,{'error':'One test session already active.'}); return
+            try:
+                info=authenticate(self.server.config,data)
+                session=Session(info); self.server.session=session; session.start()
+                self.reply(200,{'key':session.key,'width':session.width,'height':session.height})
+            except GatewayError as exc: self.reply(400,{'error':str(exc)})
+            except OSError: self.reply(502,{'error':'Unable to open simulator UDP circuit.'})
+
+def parse_config(argv=None):
+    parser=argparse.ArgumentParser(description='Local Eclipse terrain gateway')
+    parser.add_argument('--login-uri',required=True)
+    parser.add_argument('--sim-ip',action='append',required=True)
+    parser.add_argument('--port-range',action='append',default=None,help='Allowed UDP range; default 8000-8100 and 9000-9100')
+    parser.add_argument('--allow-http',action='store_true',help='Allow insecure HTTP login only for testing')
+    parser.add_argument('--port',type=int,default=8765)
+    parser.add_argument('--web-dir',type=pathlib.Path,default=None)
+    config=parser.parse_args(argv)
+    try:
+        uri=urllib.parse.urlsplit(config.login_uri)
+        if uri.scheme not in ('https','http') or not uri.hostname or uri.username or uri.password or uri.query or uri.fragment: raise ValueError()
+        if uri.port is not None and not 1<=uri.port<=65535: raise ValueError()
+        config.insecure=uri.scheme=='http' and uri.hostname not in ('127.0.0.1','localhost')
+        if config.insecure and not config.allow_http: parser.error('HTTP grid login is insecure; HTTPS is preferred. Use --allow-http only if you accept the risk.')
+        config.sim_ips={str(ipaddress.IPv4Address(ip)) for ip in config.sim_ip}
+        config.port_ranges=[]
+        for value in (config.port_range or ['8000-8100','9000-9100']):
+            lo,hi=map(int,value.split('-'))
+            if not 1<=lo<=hi<=65535: raise ValueError()
+            config.port_ranges.append((lo,hi))
+    except (ValueError,TypeError): parser.error('Invalid URI, simulator IP or port range.')
+    return config
+
+def main():
+    config=parse_config()
+    base=pathlib.Path(sys.executable).parent/'web' if getattr(sys,'frozen',False) else pathlib.Path(__file__).resolve().parent.parent/'dist'
+    web_dir=config.web_dir or base
+    if not (web_dir/'index.html').is_file(): raise SystemExit('Web files missing; build the viewer or extract the full archive.')
+    server=Gateway(config,web_dir)
+    print('Local viewer: '+server.origin+'/',flush=True)
+    if config.insecure: print('WARNING: Grid login uses HTTP; password hash can be intercepted and reused.',flush=True)
+    print('Ctrl+C to stop the gateway.',flush=True)
+    try: server.serve_forever()
+    except KeyboardInterrupt: pass
+    finally:
+        if server.session:
+            server.session.stop.set()
+            if server.session.thread: server.session.thread.join(timeout=3)
+        server.server_close()
+
+if __name__=='__main__': main()
