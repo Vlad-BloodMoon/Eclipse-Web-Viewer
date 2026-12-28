@@ -22,6 +22,22 @@ Firestorm est la référence fonctionnelle et ergonomique. Exploiter les sources
 - Ne pas désactiver les protections de sécurité ou de permissions pour faire fonctionner une fonctionnalité.
 - Suivre activement les nouvelles versions de Firestorm et les autres upstreams : voir §7.
 
+### Nouvelle cadence de livraison — décision du mainteneur (28/12/2026)
+
+Le développement continue par petits commits techniques si nécessaire, mais **plus de demande de téléchargement/test utilisateur à chaque correction**. Les builds CI intermédiaires sont internes. Alpha 12 reste la base technique vérifiée ; son test par le mainteneur est facultatif. Ne pas solliciter un nouveau test simplement parce que la compilation est verte.
+
+| Lot de validation | Périmètre avant proposition de test |
+|---|---|
+| 1 — Géométrie | GEO-02 à GEO-06 : moteur paramétrique complet, meshes, sculpties, UV, faces, transformations, LOD ; partir des algorithmes amont compatibles et de fixtures déterministes. |
+| 2 — Matériaux | REN-01/02/06/07/08 : textures, teintes par face, transparence, glow, fullbright, bump/shiny, normal/specular et PBR, budget/cache. |
+| 3 — Environnement | REN-03/04/05/06/09 : terrain, mer, ciel, EEP, éclairage, ombres. |
+| 4 — Avatars | Jalon D : apparence authentique, vêtements, attachments, rigging, animations. |
+| 5 — Performances | PERF-03 à PERF-08 : mesures de chargement, fluidité, cache et régions denses ; optimiser dès les lots précédents, pas seulement à la fin. |
+| 6 — Fonctionnalités | Jalons E/F : commandes, interactions, inventaire, communication, construction et autres fonctions. |
+| 7 — Identité visuelle | Après validation de la parité fonctionnelle. |
+
+**Prochaine livraison utilisateur : regroupement des lots 1 à 3**, avec tests automatiques de géométrie, matériaux et rendu, mesures de performance, absence de régression de connexion et comparaison documentée avec les références amont. Pour le rendu GPU, ajouter une scène reproductible et des captures automatisées sur un environnement WebGPU compatible ; signaler explicitement si ce test ne peut pas être exécuté. Les fixtures synthétiques sont des tests internes, pas un remplacement de la vraie scène. Ne pas annoncer une parité non démontrée. En cas de blocage réel qui exige une connexion à BloodMoon, isoler la question et demander une seule validation ciblée, sans refaire toute la procédure. Pas de date ni de gain garanti sans preuve.
+
 ## 2. Situation au point de reprise
 
 | Élément | Information |
@@ -153,13 +169,15 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 
 ## 5. Prochaine action concrète
 
-1. Télécharger **Alpha 11** (build Windows réussi), puis tester à cache froid avec `--no-asset-cache` (0 disk cache hits, sans supprimer le cache). Capturer la scène et World information ; tester draw distance 64 puis 256 m et qualité géométrie Balanced/High si le PC le permet.
-2. Comparer à Alpha 10 (et Alpha 9) : meshes dessinés / instances chargées, LODs réduits, géométrie différée, prims/sculpties, triangles, erreurs/indisponibles, rebuild worker et stabilité caméra.
-3. Si les objets sont invisibles à cause de la nouvelle option, basculer `Preferences > Graphics > Show bounds for unsupported shapes` pour identifier les volumes diagnostiques. Ne pas assimiler leur disparition à un décodage réussi.
-4. Priorité GEO-04 : évaluer le port/réemploi de PrimMesher et MeshFoundry (voir UP-06), comparer leurs sorties aux prims réels et à Firestorm, puis remplacer les approximations plutôt que prolonger une réimplémentation partielle. Examiner les erreurs de transfert/capacité/validation désormais classées (NET-04).
-5. Poursuivre vers AVA-02/03 et REN-02/05/06 pour s'approcher visuellement de la scène Firestorm. Ne pas consacrer le prochain jalon à la décoration de l'interface.
+1. Repartir du code Alpha 12 sur main, CI verte ; ne pas redemander les tests Alpha 11/12.
+2. Priorité GEO-04/UP-06 : choix documenté du réemploi/port des algorithmes de PrimMesher, MeshFoundry ou LLVolume ; développer la chaîne géométrique complète avec fixtures de référence (formes, hollow, profile/path cuts, taper, twist, shear, skew, revolutions, normales, UV, face mapping, linksets et sculpties).
+3. Dans le même cycle de livraison, compléter les matériaux legacy/PBR, alpha et éclairage ainsi que l'environnement terrain/eau/EEP (lots 2/3). Corriger les erreurs d'assets par catégorie et contrôler budgets/performances en continu.
+4. Mettre en place les tests automatiques de rendu WebGPU et la comparaison de scènes reproductibles. Poursuivre les commits et CI internes jusqu'au seuil de livraison, sans sollicitation systématique du mainteneur.
+5. Présenter un seul build Windows vérifié lorsque les trois lots sont prêts pour une validation terrain significative, ou expliquer précisément un blocage nécessitant son intervention. Préparer alors un test froid/chaud et comparatif Firestorm, groupé. Les avatars suivent ; ne pas décorer l'interface en attendant.
 
 ## 6. Procédure de validation / reprise
+
+- Distinguer compilation/test CI interne, validation technique du jalon, et livraison au mainteneur. Un commit ou une compilation intermédiaire ne constitue pas une livraison utilisateur. Ne demander une intervention du mainteneur que selon la cadence définie au §1.
 
 - Toujours lire ce fichier, `AGENTS.md`, `README.md`, `docs/ARCHITECTURE.md` et les commits récents sur la branche principale. Ne pas repartir d'un ancien prototype local ; vérifier le HEAD distant.
 - Localiser les sources : `gateway/` (réseau, assets, packaging), `web/objects.mjs` (prims, transforms, batches, LOD), `web/assets.mjs` (LLSD mesh et file d'assets), `web/sculpt.mjs`, `web/scene-engine.mjs` / `scene-worker.mjs`, `web/viewer.mjs` (rendu), `web/terrain.mjs`, `web/live.mjs`, `web/workspace.mjs` / `index.html` / `style.css`, `crates/eclipse-core` (Rust/WASM).
@@ -193,7 +211,8 @@ Format d'entrée : date | upstream/version/commit | changement | pertinence Open
 | 28/12/2026 Alpha 8–9 | Sculpties, prims linéaires, backpressure/cache, transparence pondérée | Meilleur chargement ; toujours beaucoup de bounds, avatar non rendu, erreurs résiduelles | Géométrie réelle |
 | 28/12/2026 Alpha 10 | LODs, budget géométrie, creux/coupes, optimisation, diagnostic bounds — commit 1d0690c | CI, Windows, Pages OK ; live partiel confirmé, voir compteurs ci-dessus | Sculpties, lointain, mer/EEP, test froid |
 | 28/12/2026 Alpha 11 | Horizon marin, snapshot environnement, qualité/LOD/sculpt, diagnostic erreurs, veille LibreMetaverse | 13 tests Python + Node et syntaxe OK ; CI, Windows et Pages réussis ; rendu WebGPU live à vérifier | Test froid, GEO-04 via LibreMetaverse et Firestorm |
+| 28/12/2026 Alpha 12 | Texture budget, mipmaps, diagnostics matériaux et formes, formes circulaires simples, références amont | Node + 14 tests Python OK ; CI/Windows/Pages OK, artifact vérifié ; live à confirmer | Test Alpha 12 facultatif ; lots 1–3 groupés |
 
-| 28/12/2026 Alpha 12 | Texture budget, mipmaps, diagnostics matériaux et formes, formes circulaires simples, références amont | Node + 14 tests Python OK ; CI/Windows/Pages OK, artifact vérifié ; live à confirmer | Alpha 12 à froid, moteur complet de prims et matériaux |
+| 28/12/2026 — méthode | Décision mainteneur : arrêter les micro-livraisons utilisateur | Documentation uniquement ; aucun nouveau build demandé | Lots géométrie, matériaux, environnement ensemble avant prochaine validation |
 
 **Règle de fin de session :** mettre à jour ce journal et la checklist dans le même dépôt. Les prochains chats ne doivent pas dépendre de la mémoire de conversation.
