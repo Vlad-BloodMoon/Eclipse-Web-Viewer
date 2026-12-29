@@ -1,6 +1,7 @@
 // Independent direct-light implementation of glTF metallic-roughness (GGX,
 // Smith, Schlick) and legacy normal/specular maps. All work is browser local.
 // This is not a full Firestorm IBL/EEP or shadow renderer.
+import {ENV_WGSL} from './environment.mjs';
 import {materialAlphaWGSL} from './materials.mjs';
 export const LIT_STRIDE=14;
 export function mapSlots(m){
@@ -20,9 +21,8 @@ export function materialUniform(m,policy,flags,fullbright=false){
  }
  return new Float32Array(a);
 }
-export const litSurfaceWGSL=materialAlphaWGSL+`
+export const litSurfaceWGSL=materialAlphaWGSL+ENV_WGSL+`
 struct Camera{viewProjection:mat4x4f};
-struct Env{forward:vec4f,right:vec4f,up:vec4f,eye:vec4f,horizon:vec4f,zenith:vec4f,sun:vec4f,water:vec4f};
 struct Material{policy:vec4f,factors:vec4f,spec:vec4f,extra:vec4f,emission:vec4f,flags:vec4f,transforms:array<vec4f,8>};
 @group(0) @binding(0) var<uniform> camera:Camera;
 @group(1) @binding(0) var smp:sampler;
@@ -74,10 +74,10 @@ fn surface(i:V,front:bool)->vec4f{
  let v=safeNormal(env.eye.xyz-i.world,vec3f(0,0,1));let l=safeNormal(env.sun.xyz,vec3f(0,1,0));
  let h=safeNormal(v+l,n);
  let nl=max(dot(n,l),0.0);let nv=max(dot(n,v),.001);let nh=max(dot(n,h),0.0);let vh=max(dot(v,h),0.0);
- let sunlight=vec3f(1.0,.95,.85)*max(.18,env.sun.w);
+ let sunlight=env.sunlight.rgb*env.sun.w;
  let sky=mix(env.horizon.rgb,env.zenith.rgb,clamp(n.y*.5+.5,0.0,1.0));
  // Hemispherical ambient approximation. No reflection probe/cubemap yet.
- let ambient=vec3f(.10)+sky*.25;
+ let ambient=env.ambient.rgb*(.65+.35*clamp(n.y*.5+.5,0.0,1.0))+sky*.06*env.sun.w;
  var rgb:vec3f;
  if(mat.policy.x==1.0){
   let metal=clamp(mat.factors.x*select(1.0,orm.b,mat.flags.y==1.0),0.0,1.0);

@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {ENV_BYTES,packEnvironment,sampleTrack,sampleEnvironment,slerp,environmentAssets} from '../web/environment.mjs';
+const a={ambient:[0,0,0],sun_rotation:[0,0,0,1],cloud_id:'a'},b={ambient:[1,1,1],sun_rotation:[0,0,1,0],cloud_id:'b'};
+const track=[[.25,a],[.75,b]];
+assert.deepEqual(sampleTrack(track,.5).ambient,[.5,.5,.5]);
+assert.deepEqual(sampleTrack(track,0).ambient,[.5,.5,.5]);
+assert.deepEqual(slerp([0,0,0,1],[0,0,0,-1],.5),[0,0,0,1]);
+assert.ok(Math.abs(sampleTrack(track,.5).sun_rotation[2]-Math.SQRT1_2)<1e-8);
+const env={cycle:{phase:.25,length:100,altitudes:[1000,2000,3000],tracks:[[[0,{normal_map:'w'}]],track,[],[[0,{ambient:[.2,.2,.2]}]],[]]}};
+assert.deepEqual(sampleEnvironment(env,25,0).ambient,[.5,.5,.5]);
+assert.deepEqual(sampleEnvironment(env,0,1500).ambient,[0,0,0]);
+assert.deepEqual(sampleEnvironment(env,0,3500).ambient,[.2,.2,.2]);
+assert.deepEqual(environmentAssets(env,0,0),[{kind:'data',id:'a'},{kind:'data',id:'w'}]);
+assert.equal(packEnvironment({},Array(16).fill(0)).byteLength,ENV_BYTES);
+assert.ok(packEnvironment({},Array(16).fill(0)).every(Number.isFinite));
+console.log('10 environment cycle and packing assertions passed');

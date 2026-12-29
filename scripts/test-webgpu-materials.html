@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>WebGPU material regression fixture</title>
 <pre id="result">Running</pre>
 <script type="module">
+import {ENV_BYTES,packEnvironment,skyWGSL,waterWGSL} from '../web/environment.mjs';
 import {objectSurfaceWGSL} from '../web/materials.mjs';
 import {litSurfaceWGSL,materialUniform,LIT_STRIDE} from '../web/lit-materials.mjs';
 async function test(){
@@ -51,7 +52,8 @@ async function test(){
  for(const [name,...args] of cases){const expected=args.pop(),actual=await draw(...args);if(Math.abs(actual-expected)>1)throw Error(name+': '+actual+' != '+expected);}
  const error=await device.popErrorScope();if(error)throw Error(error.message);
  const litChecks=await testLit(device,camera,read);
- device.destroy();return cases.length+' alpha + '+litChecks+' lit material real WebGPU shader pixel assertions passed';
+ const envChecks=await testEnvironment(device,camera,read);
+ device.destroy();return cases.length+' alpha + '+litChecks+' lit material + '+envChecks+' environment real WebGPU shader pixel assertions passed';
 }
 async function testLit(device,camera,read){
  const shader=device.createShaderModule({code:litSurfaceWGSL});
@@ -60,8 +62,8 @@ async function testLit(device,camera,read){
  const pipeline=await device.createRenderPipelineAsync({layout:'auto',vertex,fragment:{module:shader,entryPoint:'fs',targets:[{format:'rgba8unorm'}]},primitive:{topology:'triangle-list'}});
  const trans=await device.createRenderPipelineAsync({layout:'auto',vertex,fragment:{module:shader,entryPoint:'fsTrans',targets:[{format:'rgba16float'},{format:'r8unorm'}]},primitive:{topology:'triangle-list'}});
  const buf=(size,usage)=>device.createBuffer({size,usage:usage|GPUBufferUsage.COPY_DST});
- const param=buf(224,GPUBufferUsage.UNIFORM),env=buf(128,GPUBufferUsage.UNIFORM),vbuf=buf(3*LIT_STRIDE*4,GPUBufferUsage.VERTEX);
- const envData=new Float32Array(32);envData.set([0,0,3,0],12);envData.set([.25,.25,.25,0],16);envData.set([.25,.25,.25,0],20);envData.set([0,0,1,1],24);
+ const param=buf(224,GPUBufferUsage.UNIFORM),env=buf(ENV_BYTES,GPUBufferUsage.UNIFORM),vbuf=buf(3*LIT_STRIDE*4,GPUBufferUsage.VERTEX);
+ const envData=new Float32Array(ENV_BYTES/4);envData.set([0,0,3,0],12);envData.set([.25,.25,.25,0],16);envData.set([.25,.25,.25,0],20);envData.set([0,0,1,1],24);envData.set([.25,.25,.25,1],32);envData.set([1,.95,.85,1],36);
  device.queue.writeBuffer(env,0,envData);
  const tex=Array.from({length:5},(_,i)=>device.createTexture({size:[1,1],format:i===0||i===4?'rgba8unorm-srgb':'rgba8unorm',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING}));
  const sampler=device.createSampler();
@@ -95,6 +97,39 @@ async function testLit(device,camera,read){
  const legacy={kind:'legacy',specularExponent:1,specularColor:[1,1,1],environment:0};
  const dull=await draw({m:legacy,mode:1}),shiny=await draw({m:legacy,mode:1,flags:[false,true,false,false]});check(shiny[0]>dull[0]+5,'legacy specular map affects highlight',[dull,shiny]);
  const error=await device.popErrorScope();if(error)throw Error(error.message);return n;
+}
+async function testEnvironment(device,camera,read){
+ const sky=device.createShaderModule({code:skyWGSL}),water=device.createShaderModule({code:waterWGSL});
+ for(const module of [sky,water]){const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error');if(errors.length)throw Error(errors.map(e=>e.message).join('; '));}
+ const target={format:'rgba8unorm'};
+ const sp=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:sky,entryPoint:'vs'},fragment:{module:sky,entryPoint:'fs',targets:[target]}});
+ const wp=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:water,entryPoint:'vs',buffers:[{arrayStride:12,attributes:[{shaderLocation:0,offset:0,format:'float32x3'}]}]},fragment:{module:water,entryPoint:'fs',targets:[target]}});
+ const env=device.createBuffer({size:ENV_BYTES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+ const sampler=device.createSampler(),tex=device.createTexture({size:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING});
+ const out=device.createTexture({size:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+ const vb=device.createBuffer({size:36,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
+ device.queue.writeBuffer(vb,0,new Float32Array([-1,-1,.5,3,-1,.5,-1,3,.5]));
+ const bind=(p,i,entries)=>device.createBindGroup({layout:p.getBindGroupLayout(i),entries});
+ const envBind=p=>bind(p,p===sp?0:1,[{binding:0,resource:{buffer:env}}]);
+ const texBind=p=>bind(p,p===sp?1:2,[{binding:0,resource:sampler},{binding:1,resource:tex.createView()}]);
+ const sb=envBind(sp),wb=envBind(wp),st=texBind(sp),wt=texBind(wp),cam=bind(wp,0,[{binding:0,resource:{buffer:camera}}]);
+ const view=[0,1,0,1,1,0,0,0,0,0,1,0,0,3,3,0];
+ async function draw(s,p=sp,ready=false){
+  device.queue.writeBuffer(env,0,packEnvironment(s,view,10,ready,ready));device.queue.writeTexture({texture:tex},new Uint8Array([255,128,255,255]),{bytesPerRow:4},[1,1]);
+  const enc=device.createCommandEncoder(),pass=enc.beginRenderPass({colorAttachments:[{view:out.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:0}}]});
+  pass.setPipeline(p);if(p===sp){pass.setBindGroup(0,sb);pass.setBindGroup(1,st);}else{pass.setBindGroup(0,cam);pass.setBindGroup(1,wb);pass.setBindGroup(2,wt);pass.setVertexBuffer(0,vb);}pass.draw(3);pass.end();
+  enc.copyTextureToBuffer({texture:out},{buffer:read,bytesPerRow:256},[1,1]);device.queue.submit([enc.finish()]);await read.mapAsync(GPUMapMode.READ);const a=Array.from(new Uint8Array(read.getMappedRange()).slice(0,4));read.unmap();return a;
+ }
+ const day={sun:[1,.8,0],horizon:[.4,.7,.9],density:[.2,.4,.7],cloud_shadow:1,cloud_color:[1,1,1]};
+ device.pushErrorScope('validation');
+ const bright=await draw(day),night=await draw({...day,sun:[1,-.8,0]});
+ if(!(bright[2]>night[2]+30))throw Error('sky cycle brightness '+JSON.stringify([bright,night]));
+ const cloud=await draw(day,sp,true);
+ if(!(cloud[0]>bright[0]+30))throw Error('cloud texture '+JSON.stringify([bright,cloud]));
+ const blue=await draw({...day,water:[0,.2,.9],fresnel_scale:0,fresnel_offset:0},wp);
+ const red=await draw({...day,water:[.9,.2,0],fresnel_scale:0,fresnel_offset:0},wp);
+ if(!(blue[2]>blue[0]+60&&red[0]>red[2]+60))throw Error('water fog tint '+JSON.stringify([blue,red]));
+ const error=await device.popErrorScope();if(error)throw Error(error.message);return 3;
 }
 let result;try{result={ok:true,message:await test()};}catch(e){result={ok:false,message:String(e.stack??e)};}
 document.querySelector('#result').textContent=JSON.stringify(result);

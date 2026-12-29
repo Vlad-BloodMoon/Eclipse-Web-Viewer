@@ -1,3 +1,4 @@
+import {ENV_BYTES,ENV_WGSL,skyWGSL,waterWGSL,sampleEnvironment,packEnvironment} from './environment.mjs';
 import {litSurfaceWGSL,LIT_STRIDE,mapSlots,materialUniform} from './lit-materials.mjs';
 import {objectSurfaceWGSL,textureHasBlend} from './materials.mjs';
 import {texturePlan,TEXTURE_BUDGET} from './texture-budget.mjs';
@@ -25,9 +26,14 @@ async function start() {
   if (!result.ok) throw new Error('WebAssembly module missing. Build the project first.');
   const { instance } = await WebAssembly.instantiate(await result.arrayBuffer());
   const core = instance.exports;
-  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0,environment=null,textureDemand=new Set(),textureEvictions=0;
-  function setEnvironment(value){environment=value??null;document.querySelector("#environment-status").textContent=environment?environment.source+" · approximate sky/water":"No usable grid environment · fallback sky/water";invalidate();}
-  function clearAssets(){for(const t of litBindings.values())t.buffer.destroy();litBindings.clear();for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;environment=null;document.querySelector("#environment-status").textContent="Default preview";}
+  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0,environment=null,environmentStart=0,environmentTimer=0,environmentBinds=new Map(),textureDemand=new Set(),textureEvictions=0;
+  function setEnvironment(value){
+    clearInterval(environmentTimer);environment=value??null;environmentStart=performance.now();environmentBinds.clear();
+    document.querySelector("#environment-status").textContent=environment?environment.source+" · local interpolated sky/water":"No usable grid environment · fallback sky/water";
+    if(environment)environmentTimer=setInterval(()=>{if(!document.hidden&&alive)invalidate();},200);
+    invalidate();
+  }
+  function clearAssets(){for(const t of litBindings.values())t.buffer.destroy();litBindings.clear();for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;clearInterval(environmentTimer);environment=null;environmentBinds.clear();document.querySelector("#environment-status").textContent="Default preview";}
   function setTextureDemand(ids){textureDemand=new Set(ids);}
   function textureStats(){return {bytes:textureBytes,budget:TEXTURE_BUDGET,resident:textures.size,required:batches.filter(b=>b.textureId&&b.buffer).length,missing:batches.filter(b=>b.textureId&&b.buffer&&!textures.has(b.textureId)).length,reduced:[...textures.values()].filter(t=>t.reduced).length,evictions:textureEvictions};}
   function setTexture(id,bitmap,alpha=true,priority=0){
@@ -120,7 +126,6 @@ async function start() {
     uploadScene('Synthetic LayerData protocol fixture');
     status.textContent='Terrain decoded in the browser. Open an R32 file to view your own region.';
   }
-  showFixture();
   const uniforms = device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const context = canvas.getContext('webgpu');
   if (!context) throw new Error('Unable to create the WebGPU canvas.');
@@ -151,43 +156,20 @@ async function start() {
   const binding = device.createBindGroup({layout:cameraLayout,entries:[{binding:0,resource:{buffer:uniforms}}]});
   // Camera-relative atmospheric approximation from the read-only region
   // snapshot. The horizon is world-space, not screen-height dependent.
-  const envUniform=device.createBuffer({size:128,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const envUniform=device.createBuffer({size:ENV_BYTES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const envLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
   const envBinding=device.createBindGroup({layout:envLayout,entries:[{binding:0,resource:{buffer:envUniform}}]});
-  const envStruct=`struct Env { forward:vec4f, right:vec4f, up:vec4f, eye:vec4f, horizon:vec4f, zenith:vec4f, sun:vec4f, water:vec4f };`;
-  const skyShader=device.createShaderModule({code:envStruct+`
-    @group(0) @binding(0) var<uniform> env:Env;
-    struct V { @builtin(position) pos:vec4f, @location(0) ndc:vec2f };
-    @vertex fn vs(@builtin(vertex_index) n:u32)->V {
-      let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
-      var o:V; o.pos=vec4f(p[n],0.99999,1);o.ndc=p[n];return o;
-    }
-    @fragment fn fs(i:V)->@location(0) vec4f {
-      let ray=normalize(env.forward.xyz+env.right.xyz*i.ndc.x*env.forward.w*.57735+env.up.xyz*i.ndc.y*.57735);
-      let elevation=max(ray.y,0.0);
-      let sky=mix(env.horizon.rgb,env.zenith.rgb,pow(elevation,.43));
-      let sunAngle=max(dot(ray,env.sun.xyz),0.0);
-      let glow=env.sun.w*(pow(sunAngle,24.0)*.20+pow(sunAngle,450.0)*.65);
-      return vec4f(clamp(sky+vec3f(1,.73,.42)*glow,vec3f(0),vec3f(1)),1);
-    }`});
-  const skyPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[envLayout]}),vertex:{module:skyShader,entryPoint:'vs'},fragment:{module:skyShader,entryPoint:'fs',targets:[{format}]},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'always'}});
-  const waterShader=device.createShaderModule({code:envStruct+`
-    struct Camera { viewProjection:mat4x4f }
-    @group(0) @binding(0) var<uniform> camera:Camera;
-    @group(1) @binding(0) var<uniform> env:Env;
-    struct V { @builtin(position) pos:vec4f,@location(0) world:vec3f };
-    @vertex fn vs(@location(0) pos:vec3f)->V { var o:V;o.pos=camera.viewProjection*vec4f(pos,1);o.world=pos;return o; }
-    @fragment fn fs(i:V)->@location(0) vec4f {
-      let view=normalize(env.eye.xyz-i.world);
-      let d=distance(env.eye.xyz,i.world);
-      let fresnel=pow(1.0-clamp(abs(view.y),0.0,1.0),3.0);
-      let wave=(sin(i.world.x*.65+i.world.z*.41)+sin(i.world.x*.27-i.world.z*.72))*.023*exp(-d/180.0);
-      let base=mix(env.water.rgb,env.horizon.rgb,.20+fresnel*.60);
-      let fog=clamp(d/2400.0,0.0,1.0);
-      return vec4f(clamp(mix(base+vec3f(wave),env.horizon.rgb,fog*.75),vec3f(0),vec3f(1)),.78+fresnel*.20);
-    }`});
-  const waterPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[cameraLayout,envLayout]}),vertex:{module:waterShader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'}]}]},fragment:{module:waterShader,entryPoint:'fs',targets:[{format,blend:{color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}}}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}});
-  const color=(v,fallback,scale=1)=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)?v.map(x=>Math.max(0,Math.min(1,x*scale))):fallback;
+  const envTextureLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},{binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}}]});
+  const skyShader=device.createShaderModule({code:skyWGSL});
+  const skyPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[envLayout,envTextureLayout]}),vertex:{module:skyShader,entryPoint:'vs'},fragment:{module:skyShader,entryPoint:'fs',targets:[{format}]},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'always'}});
+  const waterShader=device.createShaderModule({code:waterWGSL});
+  const waterPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[cameraLayout,envLayout,envTextureLayout]}),vertex:{module:waterShader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'}]}]},fragment:{module:waterShader,entryPoint:'fs',targets:[{format,blend:{color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}}}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}});
+  function environmentBind(slot,view){
+    view=view??whiteView;
+    const old=environmentBinds.get(slot);if(old?.view===view)return old.bind;
+    const bind=device.createBindGroup({layout:envTextureLayout,entries:[{binding:0,resource:sampler},{binding:1,resource:view}]});
+    environmentBinds.set(slot,{view,bind});return bind;
+  }
 
   // Per-face asset textures. White fallback until the actual texture arrives.
   const white=device.createTexture({size:[1,1],format:'rgba8unorm-srgb',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
@@ -281,10 +263,10 @@ async function start() {
   // four region corners. Blend by interpolated elevation. Not full EEP/PBR.
   const terrainUniform=device.createBuffer({size:48,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const terrainLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},...Array.from({length:4},(_,i)=>({binding:i+1,visibility:GPUShaderStage.FRAGMENT,texture:{}})),{binding:5,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
-  const landShader=device.createShaderModule({code:
-    "struct Camera { viewProjection:mat4x4f } @group(0) @binding(0) var<uniform> camera:Camera; struct Terrain { low:vec4f, span:vec4f, size:vec4f }; @group(1) @binding(0) var smp:sampler; @group(1) @binding(1) var t0:texture_2d<f32>; @group(1) @binding(2) var t1:texture_2d<f32>; @group(1) @binding(3) var t2:texture_2d<f32>; @group(1) @binding(4) var t3:texture_2d<f32>; @group(1) @binding(5) var<uniform> land:Terrain; struct V { @builtin(position) pos:vec4f,@location(0) world:vec3f,@location(1) color:vec3f }; @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec3f)->V{var o:V;o.pos=camera.viewProjection*vec4f(p,1);o.world=p;o.color=c;return o;} fn interp(v:vec4f,p:vec2f)->f32{return mix(mix(v.x,v.z,p.x),mix(v.y,v.w,p.x),p.y);} @fragment fn fs(i:V)->@location(0) vec4f{let uv=i.world.xz/16.0;let local=clamp(vec2f(i.world.x/land.size.x+.5,.5-i.world.z/land.size.y),vec2f(0),vec2f(1));let low=interp(land.low,local);let span=max(interp(land.span,local),.1);let level=clamp((i.world.y-low)/span*3.0,0.0,3.0);let a=textureSample(t0,smp,uv).rgb;let b=textureSample(t1,smp,uv).rgb;let c=textureSample(t2,smp,uv).rgb;let d=textureSample(t3,smp,uv).rgb;let col=mix(mix(a,b,clamp(level,0.0,1.0)),mix(c,d,clamp(level-2.0,0.0,1.0)),clamp(level-1.0,0.0,1.0));return vec4f(pow(max(col,vec3f(0)),vec3f(1.0/2.2)),1);}"
+  const landShader=device.createShaderModule({code:ENV_WGSL+
+    "struct Camera { viewProjection:mat4x4f } @group(0) @binding(0) var<uniform> camera:Camera; struct Terrain { low:vec4f, span:vec4f, size:vec4f }; @group(1) @binding(0) var smp:sampler; @group(1) @binding(1) var t0:texture_2d<f32>; @group(1) @binding(2) var t1:texture_2d<f32>; @group(1) @binding(3) var t2:texture_2d<f32>; @group(1) @binding(4) var t3:texture_2d<f32>; @group(1) @binding(5) var<uniform> land:Terrain; @group(2) @binding(0) var<uniform> env:Env; struct V { @builtin(position) pos:vec4f,@location(0) world:vec3f,@location(1) color:vec3f }; @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec3f)->V{var o:V;o.pos=camera.viewProjection*vec4f(p,1);o.world=p;o.color=c;return o;} fn interp(v:vec4f,p:vec2f)->f32{return mix(mix(v.x,v.z,p.x),mix(v.y,v.w,p.x),p.y);} @fragment fn fs(i:V)->@location(0) vec4f{let uv=i.world.xz/16.0;let local=clamp(vec2f(i.world.x/land.size.x+.5,.5-i.world.z/land.size.y),vec2f(0),vec2f(1));let low=interp(land.low,local);let span=max(interp(land.span,local),.1);let level=clamp((i.world.y-low)/span*3.0,0.0,3.0);let a=textureSample(t0,smp,uv).rgb;let b=textureSample(t1,smp,uv).rgb;let c=textureSample(t2,smp,uv).rgb;let d=textureSample(t3,smp,uv).rgb;let col=mix(mix(a,b,clamp(level,0.0,1.0)),mix(c,d,clamp(level-2.0,0.0,1.0)),clamp(level-1.0,0.0,1.0));let normal=normalize(cross(dpdx(i.world),dpdy(i.world)));let light=env.ambient.rgb+env.sunlight.rgb*max(dot(normal*select(-1.0,1.0,normal.y>0.0),env.sun.xyz),0.0)*env.sun.w;return vec4f(pow(max(col*light,vec3f(0)),vec3f(1.0/2.2)),1);}"
   });
-  const landPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[cameraLayout,terrainLayout]}),vertex:{module:landShader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},fragment:{module:landShader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}});
+  const landPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[cameraLayout,terrainLayout,envLayout]}),vertex:{module:landShader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},fragment:{module:landShader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}});
   function landBind(){if(!terrainConfig)return null;const t=terrainConfig,available=t.textures.map(id=>textures.get(id)?.view);if(!available.some(Boolean))return null;if(!terrainBinding){const first=available.find(Boolean);device.queue.writeBuffer(terrainUniform,0,new Float32Array([...t.start,...t.range,t.w,t.h,0,0]));terrainBinding=device.createBindGroup({layout:terrainLayout,entries:[{binding:0,resource:sampler},...available.map((view,i)=>({binding:i+1,resource:view||first})),{binding:5,resource:{buffer:terrainUniform}}]});}return terrainBinding;}
 
   let depth, width=0, height=0;
@@ -309,22 +291,21 @@ async function start() {
     const eye=[target[0]+distance*Math.cos(pitch)*Math.sin(yaw),target[1]+distance*Math.sin(pitch),target[2]+distance*Math.cos(pitch)*Math.cos(yaw)];
     device.queue.writeBuffer(uniforms,0,multiply(perspective(Math.PI/3,width/height,Math.max(0.1,camera.distance/10000),Math.max(waterCount?10000:1000,camera.distance+span*4)),lookAt(eye,target)));
     const cp=Math.cos(pitch),sp=Math.sin(pitch),sy=Math.sin(yaw),cy=Math.cos(yaw);
-    const horizon=color(environment?.horizon,[.52,.75,.86]),zenith=color(environment?.density,[.18,.38,.68]);
-    const water=color(environment?.water,[.075,.29,.42]);
-    const sun=environment?.sun??[0,.8,-.6];
-    const sunDir=Array.isArray(sun)&&sun.length===3&&sun.every(Number.isFinite)?sun:[0,.8,-.6];
-    device.queue.writeBuffer(envUniform,0,new Float32Array([-cp*sy,-sp,-cp*cy,width/height,cy,0,-sy,0,-sp*sy,cp,-sp*cy,0,...eye,0,...horizon,0,...zenith,0,...sunDir,environment?.sun?1:.25,...water,0]));
+    const seconds=(performance.now()-environmentStart)/1000;
+    const settings=sampleEnvironment(environment,seconds,liveHome?liveHome.target[1]-1:target[1]);
+    const cloudView=textures.get('data:'+settings.cloud_id)?.view,normalView=textures.get('data:'+settings.normal_map)?.view;
+    device.queue.writeBuffer(envUniform,0,packEnvironment(settings,[-cp*sy,-sp,-cp*cy,width/height,cy,0,-sy,0,-sp*sy,cp,-sp*cy,0,...eye,0],seconds,!!cloudView,!!normalView));
     const encoder=device.createCommandEncoder();
     const colorView=context.getCurrentTexture().createView();
     const pass=encoder.beginRenderPass({
       colorAttachments:[{view:colorView,clearValue:{r:0.075,g:0.105,b:0.16,a:1},loadOp:'clear',storeOp:'store'}],
       depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}
     });
-    pass.setPipeline(skyPipeline);pass.setBindGroup(0,envBinding);pass.draw(3);
+    pass.setPipeline(skyPipeline);pass.setBindGroup(0,envBinding);pass.setBindGroup(1,environmentBind("cloud",cloudView));pass.draw(3);
     pass.setPipeline(pipeline);pass.setBindGroup(0,binding);
-    if(buffer&&count){const land=landBind();if(land){pass.setPipeline(landPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,land);}pass.setVertexBuffer(0,buffer);pass.draw(count);}
+    if(buffer&&count){const land=landBind();if(land){pass.setPipeline(landPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,land);pass.setBindGroup(2,envBinding);}pass.setVertexBuffer(0,buffer);pass.draw(count);}
     if(batches.length)drawBatches(pass,batches);
-    if(waterBuffer&&waterCount&&document.querySelector('#water-visible').checked){pass.setPipeline(waterPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,envBinding);pass.setVertexBuffer(0,waterBuffer);pass.draw(waterCount);}pass.end();
+    if(waterBuffer&&waterCount&&document.querySelector('#water-visible').checked){pass.setPipeline(waterPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,envBinding);pass.setBindGroup(2,environmentBind("water",normalView));pass.setVertexBuffer(0,waterBuffer);pass.draw(waterCount);}pass.end();
     const translucent=batches.filter(b=>b.buffer&&(b.hasAlpha||textureHasBlend(b.alphaMode)&&textures.get(b.textureId)?.alpha));
     if(translucent.length){
       ensureTrans();
@@ -373,6 +354,7 @@ async function start() {
   });
   sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
+  showFixture();
   invalidate();
   activateLive(core,{viewState,uploadScene,uploadObjects,setWater,setEnvironment,setTexture,setTextureDemand,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }

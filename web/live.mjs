@@ -1,3 +1,4 @@
+import {environmentAssets} from './environment.mjs';
 import {AssetLoader} from './assets.mjs';
 // The login panel is only available when served by the loopback gateway.
 // No credentials are sent from or stored by the public Pages site.
@@ -51,8 +52,13 @@ export async function activateLive(core, callbacks) {
     if(!response.ok)throw Error(result.error||'Gateway request failed.');
     return result;
   }
+  let regionEnvironment=null,regionEnvironmentStart=0;
+  function requestEnvironmentAssets(){
+    if(!loader?.ready)return;
+    for(const {kind,id} of environmentAssets(regionEnvironment,(performance.now()-regionEnvironmentStart)/1000,pos?.[2]??0))loader.request(kind,id,-9000);
+  }
   function finish(message){
-    clearTimeout(timer);
+    clearTimeout(timer);regionEnvironment=null;callbacks.setEnvironment(null);
     loader?.stop();loader=null;worker?.terminate();worker=null;workerBusy=false;arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
     form.querySelectorAll('input,select').forEach(e=>e.disabled=false);
     callbacks.setOfflineControls(true);
@@ -72,7 +78,7 @@ export async function activateLive(core, callbacks) {
       const own=data.items.find(o=>o.uuid===active.agent&&o.pcode===47);
       if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}
       callbacks.workspace.updateWorld({items:data.items,width:active.width,height:active.height,pos,agent:active.agent,region});
-      loader?.beginFrame();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
+      loader?.beginFrame();requestEnvironmentAssets();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
       for(const {kind,id,priority} of data.requests)loader?.request(kind,id,priority);
       callbacks.setTextureDemand([...loader?.desired.values()??[]].filter(a=>a.kind==='texture'||a.kind==='data').map(a=>a.kind==='data'?'data:'+a.id:a.id));
       loader?.endFrame();
@@ -94,7 +100,7 @@ export async function activateLive(core, callbacks) {
           region=event.name||'OpenSimulator region';
           connection.textContent='Simulator connected';document.querySelector('.mode').textContent=region;callbacks.workspace.connection(true,region,name);loginLayer.hidden=true;callbacks.setWater(active.width,active.height,event.water);terrainInfo=event.terrain;callbacks.setTerrainTextures(terrainInfo,active.width,active.height);if(loader?.ready)for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);chatInput.disabled=false;chatSend.disabled=false;chatState.textContent='Nearby chat · channel 0';
         } else if(event.type==='caps'){capsState=event.ready?'CAPS ready: '+(event.names.join(', ')||'no asset services advertised'):event.message;document.querySelector('#asset-status').textContent=capsState;if(!event.ready)document.querySelector('#object-summary').textContent='CAPS unavailable — see World info';if(event.ready&&loader){loader.ready=true;for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);objectDirty=true;}}
-        else if(event.type==='environment'){callbacks.setEnvironment(event.settings);}
+        else if(event.type==='environment'){regionEnvironment=event.settings;regionEnvironmentStart=performance.now();callbacks.setEnvironment(event.settings);requestEnvironmentAssets();objectDirty=true;}
         else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}
         else if(event.type==='objects'){objectEvents.push(event);}

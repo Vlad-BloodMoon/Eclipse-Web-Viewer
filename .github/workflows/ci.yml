@@ -31,10 +31,13 @@ jobs:
           node scripts/test-objects.mjs
           node scripts/test-assets.mjs
           node scripts/test-math.mjs
+          node scripts/test-environment.mjs
       - name: Build static web viewer
         run: bash scripts/build.sh
       - name: Verify terrain decoding and browser WASM imports
         run: node scripts/test-terrain.mjs
+      - name: Verify the built viewer starts and renders its first frame
+        run: python3 scripts/test-webgpu-materials.py --startup
       - uses: actions/upload-artifact@v4
         with:
           name: eclipse-web-prototype
@@ -47,4 +50,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Render object material alpha fixtures in Chrome (software WebGPU)
         run: python3 scripts/test-webgpu-materials.py
+
 

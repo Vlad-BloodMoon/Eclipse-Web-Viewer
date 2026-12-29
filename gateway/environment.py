@@ -1,6 +1,6 @@
 """Read-only, bounded LLSD environment snapshot. No asset URLs or arbitrary
 server-provided fields are forwarded into the browser."""
-import math, time, xml.etree.ElementTree as ET
+import math, time, uuid, xml.etree.ElementTree as ET
 
 MAX_ENV=1024*1024
 
@@ -31,47 +31,96 @@ def vec(obj,key,n=3):
     if not isinstance(v,list) or len(v)<n or any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>10000 for x in v[:n]): return None
     return v[:n]
 
-def track_sample(track,frames,fraction,kind):
-    keys=[]
-    for entry in track if isinstance(track,list) else []:
+# Only known renderer fields are copied. UUIDs are validated, never URLs.
+SKY_VECTORS={'horizon':('blue_horizon',3),'density':('blue_density',3),'ambient':('ambient',3),
+    'sunlight':('sunlight_color',3),'sun_rotation':('sun_rotation',4),'moon_rotation':('moon_rotation',4),
+    'cloud_color':('cloud_color',3),'cloud_density':('cloud_pos_density1',3),
+    'cloud_detail':('cloud_pos_density2',3),'cloud_scroll':('cloud_scroll_rate',2)}
+SKY_SCALARS=('cloud_scale','cloud_shadow','cloud_variance','haze_horizon','haze_density',
+    'density_multiplier','gamma','sun_scale','moon_scale','moon_brightness','star_brightness')
+WATER_VECTORS={'water':('water_fog_color',3),'normal_scale':('normal_scale',3),
+    'wave1':('wave1_direction',2),'wave2':('wave2_direction',2)}
+WATER_SCALARS=('water_fog_density','fresnel_scale','fresnel_offset','scale_above','scale_below')
+
+def finite(v,low=-10000,high=10000):
+    return type(v) in (float,int) and math.isfinite(v) and low<=v<=high
+
+def asset_id(v):
+    try:
+        u=uuid.UUID(v)
+        return str(u) if u.int else None
+    except (ValueError,TypeError,AttributeError): return None
+
+def clean_frame(frame,kind):
+    result={}
+    if kind=='water':
+        frame=dict(frame)
+        for key,alias in {'water_fog_color':'waterFogColor','water_fog_density':'waterFogDensity',
+            'normal_map':'normalMap','normal_scale':'normScale','wave1_direction':'wave1Dir',
+            'wave2_direction':'wave2Dir','fresnel_scale':'fresnelScale','fresnel_offset':'fresnelOffset'}.items():
+            if key not in frame and alias in frame: frame[key]=frame[alias]
+    vectors=SKY_VECTORS if kind=='sky' else WATER_VECTORS
+    for name,(key,n) in vectors.items():
+        v=vec(frame,key,n)
+        if v is not None: result[name]=v
+    for name in SKY_SCALARS if kind=='sky' else WATER_SCALARS:
+        v=frame.get(name)
+        if finite(v): result[name]=v
+    for name in ('cloud_id','sun_id','moon_id') if kind=='sky' else ('normal_map',):
+        v=asset_id(frame.get(name))
+        if v: result[name]=v
+    if kind=='sky':
+        for name in ('sun_rotation','moon_rotation'):
+            rot=result.get(name)
+            if rot:
+                norm=math.hypot(*rot)
+                if norm>.001: result[name]=[v/norm for v in rot]
+                else: del result[name]
+        if 'sun_rotation' not in result and finite(frame.get('sun_angle')) and finite(frame.get('east_angle')):
+            al=frame['sun_angle'];az=-frame['east_angle']
+            result['sun']=[math.cos(al)*math.cos(az),math.sin(al),-math.cos(al)*math.sin(az)]
+    elif 'water' not in result:
+        v=vec(frame,'waterFogColor')
+        if v is not None: result['water']=v
+    return result
+
+def clean_track(track,frames,kind):
+    keys={}
+    for entry in track[:128] if isinstance(track,list) else []:
         if not isinstance(entry,dict): continue
         t=entry.get('key_keyframe'); name=entry.get('key_name')
         frame=frames.get(name) if isinstance(name,str) else None
-        if type(t) in (float,int) and isinstance(frame,dict) and frame.get('type')==kind: keys.append((t%1,frame))
-    if not keys: return {}
-    keys.sort(key=lambda x:x[0])
-    # Pick the closest real frame, not arbitrary synthetic settings. Full
-    # EEP interpolation, parcel and altitude tracks are subsequent work.
-    return min(keys,key=lambda x:abs((x[0]-fraction+.5)%1-.5))[1]
+        if finite(t,0,1) and isinstance(frame,dict) and frame.get('type')==kind:
+            clean=clean_frame(frame,kind)
+            if clean: keys[t%1]=clean
+    return [[t,keys[t]] for t in sorted(keys)]
 
 def environment_snapshot(data,now=None):
-    value=parse_llsd(data); sky={}; water={}; source=''
+    value=parse_llsd(data); result={}
     if isinstance(value,dict) and isinstance(value.get('environment'),dict):
         env=value['environment']; cycle=env.get('day_cycle')
         if isinstance(cycle,dict):
             frames=cycle.get('frames'); tracks=cycle.get('tracks')
             if isinstance(frames,dict) and isinstance(tracks,list):
                 length=env.get('day_length',14400);offset=env.get('day_offset',0)
-                if type(length) not in (int,float) or not 1<=length<=864000: length=14400
-                if type(offset) not in (int,float): offset=0
+                if not finite(length,1,864000): length=14400
+                if not finite(offset,-86400000,86400000): offset=0
                 fraction=((time.time() if now is None else now)+offset)%length/length
-                water=track_sample(tracks[0],frames,fraction,'water') if tracks else {}
-                sky=track_sample(tracks[1],frames,fraction,'sky') if len(tracks)>1 else {}
-                source='EEP region frame'
+                cleaned=[clean_track(tracks[i],frames,'water' if i==0 else 'sky') if i<len(tracks) else [] for i in range(5)]
+                alt=vec(env,'track_altitudes',3)
+                if alt is None or any(x<0 for x in alt): alt=[1000,2000,3000]
+                if any(cleaned):
+                    result={'source':'EEP region cycle','cycle':{'length':length,'phase':fraction,'tracks':cleaned,'altitudes':sorted(alt)}}
+                    # Compatibility for older clients: nearest ground frames.
+                    for track in cleaned[:2]:
+                        if track: result.update(min(track,key=lambda x:abs((x[0]-fraction+.5)%1-.5))[1])
     elif isinstance(value,list) and len(value)>=4 and isinstance(value[2],dict) and isinstance(value[3],dict):
-        sky=next((v for v in value[2].values() if isinstance(v,dict)),{}); water=value[3];source='Legacy WindLight snapshot'
-    result={}
-    for name,obj,key in [('horizon',sky,'blue_horizon'),('density',sky,'blue_density'),('ambient',sky,'ambient'),('sunlight',sky,'sunlight_color'),('water',water,'water_fog_color' if 'water_fog_color' in water else 'waterFogColor')]:
-        v=vec(obj,key)
-        if v is not None: result[name]=v
-    rot=vec(sky,'sun_rotation',4)
-    if rot:
-        x,y,z,w=rot;norm=math.hypot(*rot)
-        if norm>.001:
-            x,y,z,w=(v/norm for v in rot)
-            result['sun']=[2*(x*x+w*w)-1,2*(x*z-y*w),-2*(x*y+z*w)]
-    elif type(sky.get('sun_angle')) in (int,float) and type(sky.get('east_angle')) in (int,float):
-        al=sky['sun_angle'];az=-sky['east_angle'];result['sun']=[math.cos(al)*math.cos(az),math.sin(al),-math.cos(al)*math.sin(az)]
+        sky=next((v for v in value[2].values() if isinstance(v,dict)),{})
+        result={**clean_frame(sky,'sky'),**clean_frame(value[3],'water')}
+        if result: result['source']='Legacy WindLight snapshot'
     if not result: return None
-    result['source']=source
+    rot=result.get('sun_rotation')
+    if rot:
+        x,y,z,w=rot
+        result['sun']=[2*(x*x+w*w)-1,2*(x*z-y*w),-2*(x*y+z*w)]
     return result

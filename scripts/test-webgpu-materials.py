@@ -1,5 +1,5 @@
 """Run actual object shader in a local headless browser, no grid/credentials."""
-import http.server, json, os, pathlib, shutil, subprocess, tempfile, threading, functools
+import http.server, json, os, pathlib, shutil, subprocess, tempfile, threading, functools, sys
 root=pathlib.Path(__file__).resolve().parents[1]
 browser=os.environ.get('CHROME_BIN') or next((p for exe in ('google-chrome','chromium','chromium-browser') if (p:=shutil.which(exe))),None)
 if not browser: raise SystemExit('WebGPU fixture NOT RUN: Chromium not installed')
@@ -15,7 +15,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self,*args): pass
 with http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(root))) as server, tempfile.TemporaryDirectory() as profile, tempfile.TemporaryFile() as logs:
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    url=f'http://127.0.0.1:{server.server_port}/scripts/test-webgpu-materials.html'
+    fixture='test-viewer-startup.html' if '--startup' in sys.argv else 'test-webgpu-materials.html'
+    url=f'http://127.0.0.1:{server.server_port}/scripts/{fixture}'
     proc=subprocess.Popen([browser,'--headless=new','--no-sandbox','--disable-dev-shm-usage','--enable-unsafe-webgpu','--use-angle=swiftshader','--enable-features=Vulkan','--disable-vulkan-surface',f'--user-data-dir={profile}',url],stdout=logs,stderr=logs)
     try:
         for _ in range(90):
@@ -30,3 +31,4 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,d
             proc.terminate()
             try: proc.wait(timeout=5)
             except subprocess.TimeoutExpired: proc.kill();proc.wait()
+

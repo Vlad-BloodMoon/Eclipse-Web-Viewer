@@ -1,0 +1,114 @@
+// Local, independent EEP renderer. The gateway supplies only bounded fields.
+// Time is monotonic since the received phase, never additional grid polling.
+export const ENV_BYTES=256;
+export const ENV_WGSL='struct Env{forward:vec4f,right:vec4f,up:vec4f,eye:vec4f,horizon:vec4f,zenith:vec4f,sun:vec4f,water:vec4f,ambient:vec4f,sunlight:vec4f,moon:vec4f,atmosphere:vec4f,cloud:vec4f,cloudMotion:vec4f,waves:vec4f,waterParams:vec4f};';
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const phase=x=>((x%1)+1)%1;
+const mix=(a,b,t)=>a+(b-a)*t;
+const norm=v=>{const n=Math.hypot(...v);return n>1e-8?v.map(x=>x/n):[0,0,0,1];};
+export function slerp(a,b,t){
+ a=norm(a);b=norm(b);let dot=a.reduce((s,x,i)=>s+x*b[i],0);
+ if(dot<0){b=b.map(x=>-x);dot=-dot;}
+ if(dot>.9995)return norm(a.map((x,i)=>mix(x,b[i],t)));
+ const angle=Math.acos(clamp(dot,-1,1)),den=Math.sin(angle);
+ return a.map((x,i)=>(Math.sin((1-t)*angle)*x+Math.sin(t*angle)*b[i])/den);
+}
+export function sampleTrack(track,t){
+ if(!track?.length)return {};
+ if(track.length===1)return track[0][1];
+ t=phase(t);let hi=track.findIndex(k=>k[0]>t);if(hi<0)hi=0;
+ const a=track[(hi+track.length-1)%track.length],b=track[hi],width=phase(b[0]-a[0]);
+ const f=width>0?clamp(phase(t-a[0])/width,0,1):0,out={};
+ for(const k of new Set([...Object.keys(a[1]),...Object.keys(b[1])])){
+  const x=a[1][k],y=b[1][k];
+  if(x==null||y==null)out[k]=x??y;
+  else if(k.endsWith('_rotation'))out[k]=slerp(x,y,f);
+  else if(typeof x==='number'&&typeof y==='number')out[k]=mix(x,y,f);
+  else if(Array.isArray(x)&&Array.isArray(y)&&x.length===y.length)out[k]=x.map((v,i)=>mix(v,y[i],f));
+  else out[k]=f<.5?x:y;
+ }
+ return out;
+}
+export function sampleEnvironment(env,seconds=0,altitude=0){
+ if(!env?.cycle)return env??{};
+ const {phase:p,length,tracks,altitudes}=env.cycle;
+ const t=phase(p+seconds/length);
+ let track=1+altitudes.filter(a=>altitude>a).length;
+ while(track>1&&!tracks[track]?.length)track--;
+ return {...sampleTrack(tracks[0],t),...sampleTrack(tracks[track],t)};
+}
+export function environmentAssets(env,seconds,altitude){
+ const s=sampleEnvironment(env,seconds,altitude);
+ return [s.cloud_id,s.normal_map].filter(Boolean).map(id=>({kind:'data',id}));
+}
+function direction(q,fallback){
+ if(!q)return fallback;
+ const [x,y,z,w]=norm(q);
+ return [2*(x*x+w*w)-1,2*(x*z-y*w),-2*(x*y+z*w)];
+}
+const scalar=(v,d,min=0,max=1)=>Number.isFinite(v)?clamp(v,min,max):d;
+const vec=(v,d,min=0,max=1)=>Array.isArray(v)&&v.length===d.length&&v.every(Number.isFinite)?v.map(x=>clamp(x,min,max)):d;
+export function packEnvironment(s,view,seconds=0,cloudReady=false,waterReady=false){
+ const sun=direction(s.sun_rotation,vec(s.sun,[0,.8,-.6],-1,1)),moon=direction(s.moon_rotation,sun.map(x=>-x));
+ const sunOn=clamp(sun[1]*8+.2,0,1),moonOn=clamp(moon[1]*8,0,1);
+ return new Float32Array([...view,
+  ...vec(s.horizon,[.52,.75,.86]),scalar(s.haze_horizon,.15),
+  ...vec(s.density,[.18,.38,.68]),scalar(s.haze_density,.12),
+  ...sun,sunOn,...vec(s.water,[.075,.29,.42]),scalar(s.water_fog_density,4,0,64),
+  ...vec(s.ambient,[.20,.20,.20],0,4),scalar(s.gamma,1,.1,8),
+  ...vec(s.sunlight,[1,.95,.85],0,4),scalar(s.sun_scale,1,.1,10),
+  ...moon,moonOn*scalar(s.moon_brightness,.5,0,2),
+  scalar(s.moon_scale,1,.1,10),scalar(s.star_brightness,0,0,500),scalar(s.density_multiplier,.001,0,.1),seconds%36000,
+  ...vec(s.cloud_color,[.8,.8,.8]),scalar(s.cloud_shadow,0),
+  ...vec(s.cloud_scroll,[0,0],-20,20),scalar(s.cloud_scale,.42,.01,4),cloudReady?1:0,
+  ...vec(s.wave1,[1,1],-20,20),...vec(s.wave2,[1,-1],-20,20),
+  scalar(s.fresnel_scale,.4,0,2),scalar(s.fresnel_offset,.2,0,1),scalar(s.normal_scale?.[0],1,0,8),waterReady?1:0
+ ]);
+}
+export const skyWGSL=ENV_WGSL+`
+@group(0) @binding(0) var<uniform> env:Env;
+@group(1) @binding(0) var smp:sampler;
+@group(1) @binding(1) var cloudTex:texture_2d<f32>;
+struct V{@builtin(position) pos:vec4f,@location(0) ndc:vec2f};
+@vertex fn vs(@builtin(vertex_index) n:u32)->V{
+ let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+ var o:V;o.pos=vec4f(p[n],.99999,1);o.ndc=p[n];return o;
+}
+@fragment fn fs(i:V)->@location(0) vec4f{
+ let ray=normalize(env.forward.xyz+env.right.xyz*i.ndc.x*env.forward.w*.57735+env.up.xyz*i.ndc.y*.57735);
+ let el=max(ray.y,0.0);
+ let day=clamp(env.sun.w+.12+env.moon.w*.08,.05,1.0);
+ let sky=mix(env.horizon.rgb,env.zenith.rgb,pow(el,.43+env.zenith.w))*day;
+ let sa=max(dot(ray,env.sun.xyz),0.0);let ma=max(dot(ray,env.moon.xyz),0.0);
+ let glow=env.sun.w*(pow(sa,24.0)*.20+pow(sa,450.0/max(env.sunlight.w,.1))*.7);
+ let moon=env.moon.w*pow(ma,1600.0/max(env.atmosphere.x,.1));
+ let uv=ray.xz/max(el,.07)*env.cloudMotion.z+env.cloudMotion.xy*env.atmosphere.w*.001;
+ let noise=textureSample(cloudTex,smp,uv).r;
+ let clouds=smoothstep(1.0-env.cloud.w-.1,1.0-env.cloud.w+.1,noise)*env.cloudMotion.w*env.cloud.w*smoothstep(.02,.18,el);
+ let col=mix(sky+env.sunlight.rgb*glow+vec3f(.7,.78,1)*moon,env.cloud.rgb*day,clouds);
+ return vec4f(clamp(col,vec3f(0),vec3f(1)),1);
+}`;
+export const waterWGSL=ENV_WGSL+`
+struct Camera{viewProjection:mat4x4f};
+@group(0) @binding(0) var<uniform> camera:Camera;
+@group(1) @binding(0) var<uniform> env:Env;
+@group(2) @binding(0) var smp:sampler;
+@group(2) @binding(1) var normalTex:texture_2d<f32>;
+struct V{@builtin(position) pos:vec4f,@location(0) world:vec3f};
+@vertex fn vs(@location(0) pos:vec3f)->V{var o:V;o.pos=camera.viewProjection*vec4f(pos,1);o.world=pos;return o;}
+@fragment fn fs(i:V)->@location(0) vec4f{
+ let view=normalize(env.eye.xyz-i.world);let d=distance(env.eye.xyz,i.world);
+ let uv=i.world.xz*.08;let t=env.atmosphere.w*.025;
+ let n1=textureSample(normalTex,smp,uv+env.waves.xy*t).xy*2.0-vec2f(1);
+ let n2=textureSample(normalTex,smp,uv*.47+env.waves.zw*t).xy*2.0-vec2f(1);
+ let ripples=(n1+n2)*env.waterParams.z*.12*env.waterParams.w*exp(-d/500.0);
+ let n=normalize(vec3f(ripples.x,1,ripples.y));
+ let fresnel=clamp(env.waterParams.y+env.waterParams.x*pow(1.0-clamp(abs(dot(view,n)),0.0,1.0),5.0),0.0,1.0);
+ let day=clamp(env.sun.w+.12,.08,1.0);
+ let reflected=reflect(-view,n);
+ let sky=mix(env.horizon.rgb,env.zenith.rgb,clamp(reflected.y,0.0,1.0))*day;
+ let glint=pow(max(dot(reflected,env.sun.xyz),0.0),120.0)*env.sun.w*.75;
+ let base=mix(env.water.rgb*day,sky,fresnel)+env.sunlight.rgb*glint;
+ let fog=1.0-exp(-d*max(env.water.w,.1)*.00007);
+ return vec4f(clamp(mix(base,env.horizon.rgb*day,fog),vec3f(0),vec3f(1)),.78+fresnel*.2);
+}`;
