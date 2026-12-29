@@ -15,12 +15,22 @@ Firestorm est la référence fonctionnelle et ergonomique. Exploiter les sources
 
 - Dépôt GitHub public ; compilation et publication via GitHub Actions. Ne pas déplacer vers un dépôt privé sans accord du mainteneur.
 - Rendu 3D local WebGPU, calcul client Rust/WASM et Web Workers ; pas de Firestorm distant, de streaming vidéo, de GPU serveur ou de conteneur Firestorm par utilisateur.
-- Pas de service supplémentaire sur BloodMoon en production sans validation. Le gateway local Windows est provisoire : il traduit les protocoles réseau, il ne rend pas la scène. Viser un accès navigateur sans installation à terme, mais ne pas prétendre avoir résolu les limitations UDP/CORS des navigateurs.
+- Pas de service supplémentaire sur BloodMoon en production sans validation. Le gateway local Windows est provisoire : il traduit les protocoles réseau, il ne rend pas la scène. Le **zéro installation** est un critère bloquant de la livraison publique : ni exécutable local, ni extension ni PWA obligatoire. Le gateway Windows est réservé au développement. Ne pas prétendre avoir résolu les limitations UDP/CORS des navigateurs ; étudier et mesurer un relais réseau léger ou un transport compatible OpenSimulator sans rendu serveur.
 - La grille conserve ses services habituels. Mesurer l'impact des connexions et des transferts ; ne pas augmenter arbitrairement la concurrence, le trafic ou les limites.
 - OpenSimulator d'abord, régions variables et Hypergrid à terme. Ne pas nuire à la compatibilité des autres grilles.
 - Utiliser des données authentiques de la grille, jamais des textures ou avatars décoratifs pour donner l'impression que le système fonctionne.
 - Ne pas désactiver les protections de sécurité ou de permissions pour faire fonctionner une fonctionnalité.
 - Suivre activement les nouvelles versions de Firestorm et les autres upstreams : voir §7.
+
+### Exigences navigateur et persistance — décision mainteneur (29/12/2026)
+
+- À la livraison publique, ouvrir une URL HTTPS stable dans un navigateur pris en charge suffit. Aucun téléchargement, installation, service local ni manipulation PowerShell. L'installation PWA peut être facultative, jamais une condition. Les builds Windows restent des outils de développement.
+- Conserver l'ensemble des usages habituels du viewer de référence : menus et commandes, fenêtres et dispositions, raccourcis, réglages graphiques et audio, historique des téléportations (TP), favoris, AO viewer, profils de connexion et options de démarrage (dernière position, home, destination). La parité fonctionnelle est prioritaire ; conserver une interface visuellement distincte, sans nouvelle identité graphique intensive à ce stade.
+- Préférences locales versionnées sur une origine HTTPS stable : IndexedDB pour données structurées, OPFS/Cache Storage/IndexedDB selon benchmark pour assets et cache borné ; stockage léger pour options non sensibles. Séparer préférences par appareil (GPU, distance, qualité) et par grille/avatar (AO, historique, favoris, commandes), gérer migrations, quotas, éviction et plusieurs onglets. Demander la persistance navigateur si disponible ; elle n'est pas garantie. Les mises à jour ne doivent pas effacer ces données.
+- Écran de connexion : mémoriser avec consentement la grille, le prénom/nom et la destination ; formulaire compatible gestionnaire de mots de passe du navigateur/OS et option de connexion rapide. Ne jamais conserver mot de passe, hash réutilisable, identifiants de session ou URLs CAPS dans localStorage, IndexedDB, cache, exports ou logs. Une reconnexion sans ressaisie complète peut utiliser le gestionnaire de mots de passe ; une session durable éventuelle exige une authentification HTTPS, jetons révocables côté service et cookie Secure/HttpOnly/SameSite, audit et déconnexion effective. Ne pas promettre la connexion automatique avant validation du protocole et de la sécurité. HTTP historique n'est pas acceptable pour une livraison web publique.
+- Prévoir export/import versionné des préférences sans secrets, effacement des données par compte et contrôle du cache. Historique chat/IM privé facultatif, local, configurable et supprimable ; pas de mélange entre avatars. La synchronisation multi-appareils n'est pas automatique : étudier seulement en option explicite, sans nouvelle base ni service BloodMoon non approuvé. Inventaire, objets et données de grille restent autoritatifs côté OpenSimulator.
+- Critères de recette : ouvrir depuis un profil vierge sans installateur, se connecter via HTTPS, modifier préférences, créer un historique TP et configurer AO réel ; fermer/réouvrir/mettre à jour, vérifier restauration et séparation entre avatars/grilles ; vérifier changement de navigateur, stockage refusé/effacé, quota, export sans secrets, déconnexion/révocation et cache. Mesurer CPU/RAM/bande passante/latence d'un éventuel transport pour 1, 10 et 40 sessions, fixer le budget avec le mainteneur avant déploiement. Ne pas confondre démo Pages statique et accès live sans installation.
+- Références : [MDN StorageManager.persist](https://developer.mozilla.org/en-US/docs/Web/API/StorageManager/persist), [MDN WebTransport](https://developer.mozilla.org/en-US/docs/Web/API/WebTransport_API), [OWASP HTML5 Security](https://cheatsheetseries.owasp.org/cheatsheets/HTML5_Security_Cheat_Sheet.html), [OWASP Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
 
 ### Nouvelle cadence de livraison — décision du mainteneur (28/12/2026)
 
@@ -85,7 +95,7 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 - [ ] **NET-07 (P1)** — Franchissement de régions, régions voisines, child agents, varregions, coordonnées et scènes multi-régions.
 - [ ] **NET-08 (P2)** — Hypergrid et gestion multi-grilles, grille par défaut/personnalisée, arrivée/retour, restrictions de sécurité.
 - [ ] **NET-09 (P1)** — EventQueueGet et capacités restantes nécessaires à inventaire, avatar, groupes, transactions, EEP, etc.
-- [ ] **NET-10 (P2)** — Étude accès web sans exécutable installé : transport compatible navigateur et passerelle réseau légère ; chiffrer/mesurer les coûts avant toute proposition d'hébergement.
+- [ ] **NET-10 (P0 livraison publique)** — Zéro installation : transport navigateur HTTPS/WSS ou WebTransport avec terminaison adaptée au LLUDP OpenSimulator, CAPS/CORS, authentification, quotas et reconnexion. Comparer relais réseau léger et adaptation protocole ; mesurer charge/latence, obtenir accord avant tout hébergement. Le gateway Windows n'est pas une solution finale.
 
 ### Jalon B — Performance et fidélité géométrique (priorité actuelle)
 
@@ -141,6 +151,11 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 - [ ] **UI-07 (P1)** — Inventaire interactions, fenêtres IM/groupes, profils, carte du monde, construction, capture d'écran, favoris, media, aide et notifications. Chaque bouton doit déclencher une vraie action ou être marqué non implémenté.
 - [ ] **UI-08 (P1)** — Localisation FR/EN en priorité, autres langues ensuite, accessibilité clavier, focus, tailles et contraste. Ne pas investir dans une nouvelle identité avant la parité.
 - [ ] **UI-09 (P2)** — Registre de parité des menus : pour chaque entrée upstream pertinente, référence, action web équivalente, état, raccourci, test et restriction OpenSim. Vérifier avec le mainteneur.
+
+- [ ] **WEB-01 (P1)** — Service local de persistance navigateur versionné et profils appareil/grille/avatar : préférences graphiques/audio, raccourcis, dispositions, cache, migrations, export/import, suppression et quotas.
+- [ ] **WEB-02 (P0 livraison publique)** — Connexion web HTTPS, profils mémorisés avec consentement, formulaire compatible gestionnaire de mots de passe ; étudier sessions durables sécurisées et révocables sans stocker de secret dans le stockage JS.
+- [ ] **WEB-03 (P1)** — Historique TP, favoris, destinations, AO viewer réel (configurations, animations d'inventaire, état et réglages par avatar), journaux facultatifs et restauration après fermeture/mise à jour.
+- [ ] **WEB-04 (P0 livraison publique)** — Recette navigateur zéro installation, persistance, isolation des profils, suppression, compatibilité, mesures réseau et comparaison fonctionnelle Firestorm. Synchronisation multi-appareils facultative, non présumée.
 
 ### Jalon F — Fonctionnalités OpenSimulator
 
@@ -220,6 +235,8 @@ Format d'entrée : date | upstream/version/commit | changement | pertinence Open
 | 28/12/2026 — méthode | Décision mainteneur : arrêter les micro-livraisons utilisateur | Documentation uniquement ; aucun nouveau build demandé | Lots géométrie, matériaux, environnement ensemble avant prochaine validation |
 
 | 29/12/2026 — géométrie interne | Commit a9a50db : import Rust Aurora LLVolume, bridge WASM, cache borné, normales mesh et sculpties, UV planaires | 43 tests Rust, 14 Python, Node et WASM OK ; CI/Windows/Pages réussis ; GPU et Sandbox_BM non vérifiés ; aucun test utilisateur demandé | Matériaux legacy/PBR, environnement et validation GPU ; compléter linksets/flexible |
+
+| 29/12/2026 — exigences web | Zéro installation obligatoire, préférences et historique TP/AO persistants, connexion rapide sécurisée, profils séparés | Documentation seulement ; stockage et transport final non implémentés ni testés | NET-10, WEB-01 à WEB-04 ; conserver la livraison groupée des lots 1–3 |
 
 **Règle de fin de session :** mettre à jour ce journal et la checklist dans le même dépôt. Les prochains chats ne doivent pas dépendre de la mémoire de conversation.
 
