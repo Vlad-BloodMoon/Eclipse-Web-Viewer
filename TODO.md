@@ -138,7 +138,7 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 - [ ] **AVA-03 (P0)** — Squelette riggé, weights, bind poses, skinning, formes/morphs, Bento ; rendu mesh body, tête, cheveux, vêtements réels, textures alpha.
 - [ ] **AVA-04 (P1)** — Animations authentiques : marche, course, fly, sit, jump, AO, animations des scripts, interpolation, synchronisation.
 - [ ] **AVA-05 (P1)** — Attachments riggés/non riggés, HUDs, points d'attache, visibilité, interaction ; rez/detach/attach.
-- [ ] **AVA-06 (P1)** — Nom, display name, group title, profil, inspecter, context menu, positions autres avatars et distance.
+- [ ] **AVA-06 (P1, socle viewer)** — Nom de compte et display name réels (CAPS/extension de grille si annoncée), choix du mode d'affichage, titre de groupe, name tag, noms dans le chat/IM/people, profil natif avec consultation et édition autorisée, inspecter, menus contextuels, positions autres avatars et distance ; gérer absence/erreur de service et rafraîchissement.
 - [ ] **AVA-07 (P1)** — Apparence, modifier tenue, changer outfit, rebake, sauvegarder état ; compatibilité OpenSimulator.
 
 ### Jalon E — Interface et commandes de référence Firestorm
@@ -149,9 +149,9 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 - [~] **UI-04 (P1)** — Preferences graphiques de base ; reproduire les fonctions des catégories de référence (général, graphique, audio, chat, réseau, contrôle, caméra, confidentialité, notifications…), sauvegarde locale, restauration de valeurs.
 - [~] **UI-05 (P1)** — Mini-map et Area Search prototypes sur objets reçus ; nom/description/propriétaire, filtres, survol, distances, avatars/objets, téléport/focus selon permissions.
 - [ ] **UI-06 (P1)** — Barre d'outils personnalisable, menus contextuels objets/avatars/terrain/inventaire, raccourcis, fenêtres dockables, redimensionnement, état persistant.
-- [ ] **UI-07 (P1)** — Inventaire interactions, fenêtres IM/groupes, profils, carte du monde, construction, capture d'écran, favoris, media, aide et notifications. Chaque bouton doit déclencher une vraie action ou être marqué non implémenté.
+- [ ] **UI-07 (P1)** — Inventaire interactions, fenêtres IM/groupes, profils, carte du monde, construction, capture d'écran, favoris, media, aide et notifications. Chaque bouton doit déclencher une vraie action ou être marqué non implémenté. Le registre de parité couvre également les sous-menus, menus contextuels et raccourcis : mêmes catégories et comportements utiles, identité distincte pour ressources non autorisées. Les fonctions natives ne sont pas remplacées par une page web BloodMoon.
 - [ ] **UI-08 (P1)** — Localisation FR/EN en priorité, autres langues ensuite, accessibilité clavier, focus, tailles et contraste. Ne pas investir dans une nouvelle identité avant la parité.
-- [ ] **UI-09 (P2)** — Registre de parité des menus : pour chaque entrée upstream pertinente, référence, action web équivalente, état, raccourci, test et restriction OpenSim. Vérifier avec le mainteneur.
+- [ ] **UI-09 (P1, recette obligatoire)** — Registre de parité des menus : pour chaque entrée upstream pertinente, référence, action web équivalente, état, raccourci, test et restriction OpenSim. Vérifier avec le mainteneur.
 
 - [ ] **WEB-01 (P1)** — Service local de persistance navigateur versionné et profils appareil/grille/avatar : préférences graphiques/audio, raccourcis, dispositions, cache, migrations, export/import, suppression et quotas.
 - [ ] **WEB-02 (P0 livraison publique)** — Connexion web HTTPS, profils mémorisés avec consentement, formulaire compatible gestionnaire de mots de passe ; étudier sessions durables sécurisées et révocables sans stocker de secret dans le stockage JS.
@@ -169,7 +169,7 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 - [ ] **FUNC-07 (P1)** — Audio sons, streams parcelle, media et réglages audio ; voix WebRTC compatible BloodMoon/WolfVoice et OpenSimulator, proximité, 3D, mute, appels privés/groupes.
 - [ ] **FUNC-08 (P2)** — Upload mesh, texture, animation, sons, cost/permissions, imports/exports autorisés, snapshots.
 - [ ] **FUNC-09 (P1)** — Économie réelle (BM$ et autres grilles), solde, paiements et transactions, respect des options serveur et parcours d'achat externe lorsqu'imposé ; aucune transaction simulée présentée comme réelle.
-- [ ] **FUNC-10 (P2)** — Marketplace, profils, groupes, rôles, notices, amis, événements, parcel/land management, estate tools pour utilisateurs autorisés, gestion grille.
+- [ ] **FUNC-10 (P1, fonctions natives du viewer)** — Profils natifs (voir AVA-06), amis, groupes, rôles, notices, événements, terrain/parcelle, outils estate pour utilisateurs autorisés, gestion grille selon permissions. Les extensions web propres à BloodMoon (Marketplace, location, compte externe) sont complémentaires et distinctes, P2. Ne pas traiter une fonction native du viewer de référence comme option web.
 - [ ] **FUNC-11 (P2)** — Gestures, AO, outils avancés utiles de Firestorm, debug settings et developer tools ; étudier compatibilité Web et OpenSimulator.
 
 ### Jalon G — Sécurité, livraison, maintenance
