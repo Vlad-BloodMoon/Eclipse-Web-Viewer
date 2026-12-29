@@ -20,7 +20,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self,*args): pass
 with http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(root))) as server, tempfile.TemporaryDirectory() as profile, tempfile.TemporaryFile() as logs:
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    fixture='dist/index.html?startup=1' if '--startup' in sys.argv else 'scripts/test-webgpu-materials.html'
+    fixture='dist/index.html?startup=1' if '--startup' in sys.argv else 'scripts/test-relay-client.html' if '--relay-client' in sys.argv else 'scripts/test-webgpu-materials.html'
     url=f'http://127.0.0.1:{server.server_port}/{fixture}'
     proc=subprocess.Popen([browser,'--headless=new','--no-sandbox','--disable-dev-shm-usage','--enable-logging=stderr','--enable-unsafe-webgpu','--use-angle=swiftshader','--enable-features=Vulkan','--disable-vulkan-surface',f'--user-data-dir={profile}',url],stdout=logs,stderr=logs)
     try:
@@ -38,4 +38,5 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,d
             proc.terminate()
             try: proc.wait(timeout=5)
             except subprocess.TimeoutExpired: proc.kill();proc.wait()
+
 

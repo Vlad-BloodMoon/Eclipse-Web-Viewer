@@ -95,7 +95,7 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 - [ ] **NET-07 (P1)** — Franchissement de régions, régions voisines, child agents, varregions, coordonnées et scènes multi-régions.
 - [ ] **NET-08 (P2)** — Hypergrid et gestion multi-grilles, grille par défaut/personnalisée, arrivée/retour, restrictions de sécurité.
 - [ ] **NET-09 (P1)** — EventQueueGet et capacités restantes nécessaires à inventaire, avatar, groupes, transactions, EEP, etc.
-- [ ] **NET-10 (P0 livraison publique)** — Zéro installation : transport navigateur HTTPS/WSS ou WebTransport avec terminaison adaptée au LLUDP OpenSimulator, CAPS/CORS, authentification, quotas et reconnexion. Comparer relais réseau léger et adaptation protocole ; mesurer charge/latence, obtenir accord avant tout hébergement. Le gateway Windows n'est pas une solution finale.
+- [~] **NET-10 (P0 livraison publique)** — Zéro installation : transport navigateur HTTPS/WSS ou WebTransport avec terminaison adaptée au LLUDP OpenSimulator, CAPS/CORS, authentification, quotas et reconnexion. Comparer relais réseau léger et adaptation protocole ; mesurer charge/latence, obtenir accord avant tout hébergement. Le gateway Windows n'est pas une solution finale. Mode HTTPS opt-in : sessions isolées, quotas globaux, polling borné, assets compressés bruts vers worker JPEG2000 et cache IndexedDB côté navigateur ; voir docs/WEB-RELAY.md. Restent validation Apache, sécurité inter-VM, charge réelle et test live.
 
 ### Jalon B — Performance et fidélité géométrique (priorité actuelle)
 
@@ -198,6 +198,8 @@ Shader matériau dédié : normales monde (correctes sous scale non uniforme), d
 
 **EEP région (travail interne, REN-04/05/06)** : source ExtEnvironment/EnvironmentSettings, 5 tracks max, 128 clés max/track, champs filtrés et UUID valides ; temps local ancré sur la phase reçue, interpolation cyclique et SLERP des rotations, repli sur la couche inférieure disponible. GPU : sky gradient/ray, soleil/lune, cloud_id et normal_map demandés via la file d'assets existante (pas de changement de concurrence), Fresnel et brouillard de l'eau, ambient/sunlight sur shader matériau et terrain texturé. Rafraîchissement local au plus 5 Hz au repos, suspendu onglet masqué / déconnexion. Pas de rendu distant ; pas de soleil/lune texturés, étoiles exactes, PBR IBL, réfraction ni atmosphère EEP exacte ; faces simples sans matériau encore non éclairées par ce shader. Test local : 3 Python environment, 10 assertions Node + suites objets/assets OK. Fixture WebGPU enrichie, correction initialisation avant buffers/bindings. Les essais de démarrage avec canvas présenté (runs 52485983346, 52486289677) ont révélé un défaut du compositeur SwiftShader du runner (SharedImageBackingFactory/Device destroyed) ; le test a donc été adapté pour conserver le code compilé intact et lire les pixels d'une texture GPU hors écran. [Commit 76fc999](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/76fc99990a1d8a31bdeeec2aec362257a233cbe1) : [CI #52486517122](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52486517122) verte, 43 Rust, suite Python/Node/WASM, 21 assertions pixels WebGPU (9 alpha + 9 lit + 3 environnement), premier vrai rendu hors écran confirmé (pixels ciel/terrain distincts). [Windows #52486517065](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52486517065) réussi, artifact 18128993237 disponible ; [Pages #52486517058](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52486517058) réussi. Présentation GPU réelle et Sandbox_BM non vérifiées ; aucun test mainteneur demandé.
 
+**NET-10 pilote interne** : mode opt-in derrière proxy TLS (Host/Origin/proxy secret/HTTPS, limites, admission, anti-bruteforce, file par session et polling long), décodage JPEG2000 RGB/RGBA/gray dans worker client, upload direct RGBA et IndexedDB local borné ; aucun serveur BloodMoon modifié. Bibliothèque jpeg2000 1.1.3 épinglée Apache-2.0 avec licence incluse au build. Tests locaux Python et Node, tests réels navigateur CI à vérifier. Voir [WEB-RELAY.md](docs/WEB-RELAY.md) et templates dans deploy/. Pas de parité complète ni déploiement public avant recette et mesures.
+
 ## 5. Prochaine action concrète
 
 **Adresse officielle et critère bloquant du prochain test mainteneur : `https://bloodmoonpack.com/eclipse`** (la variante `/eclipse/` peut être la cible canonique technique). Le prochain test utilisateur doit ouvrir le viewer directement à cette adresse, permettre la connexion réelle et le rendu local sans installation ni exécutable. Prioriser NET-10 et la validation de la charge avant la prochaine livraison groupée ; si une intervention serveur est indispensable, demander seulement celle-ci. Ne pas déployer de service sur BloodMoon avant validation sécurité, mesure de charge et accord explicite. GitHub Pages reste un aperçu statique sans login.
@@ -260,7 +262,10 @@ Format d'entrée : date | upstream/version/commit | changement | pertinence Open
 
 | 29/12/2026 — adresse officielle | `https://bloodmoonpack.com/eclipse` remplace `/eclipse-viewer` ; prochain test directement sur cette URL, sans installation | Exigence documentée ; aucun déploiement effectué | Priorité NET-10 (connexion navigateur sécurisée, charge mesurée), puis livraison groupée |
 
+| 29/12/2026 — transport web | Relais HTTPS multi-session opt-in, JPEG2000 et cache côté résident ; templates Apache/systemd | Tests locaux OK ; CI à confirmer ; aucun déploiement | Vérification hôte, sécurité réseau, mesure de charge, test réel /eclipse |
+
 **Règle de fin de session :** mettre à jour ce journal et la checklist dans le même dépôt. Les prochains chats ne doivent pas dépendre de la mémoire de conversation.
+
 
 
 

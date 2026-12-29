@@ -57,6 +57,7 @@ async function start() {
     const texture=device.createTexture({size:[w,h],mipLevelCount:levels,format:texFormat,usage});
     // Resample in GPU space; unlike Canvas2D, independent material channels
     // are not premultiplied and numerical maps use linear UNORM filtering.
+    const writeImage=(target,w,h)=>bitmap.pixels?device.queue.writeTexture({texture:target},bitmap.pixels,{bytesPerRow:w*4},[w,h]):device.queue.copyExternalImageToTexture({source:bitmap},{texture:target,premultipliedAlpha:false},[w,h]);
     let staging=null;
     const encoder=device.createCommandEncoder();
     const resample=(from,to)=>{
@@ -66,9 +67,9 @@ async function start() {
     };
     if(w!==bitmap.width||h!==bitmap.height){
       staging=device.createTexture({size:[bitmap.width,bitmap.height],format:texFormat,usage});
-      device.queue.copyExternalImageToTexture({source:bitmap},{texture:staging,premultipliedAlpha:false},[bitmap.width,bitmap.height]);
+      writeImage(staging,bitmap.width,bitmap.height);
       resample(staging.createView(),texture.createView({baseMipLevel:0,mipLevelCount:1}));
-    }else device.queue.copyExternalImageToTexture({source:bitmap},{texture,premultipliedAlpha:false},[w,h]);
+    }else writeImage(texture,w,h);
     for(let level=1;level<levels;level++){
       resample(texture.createView({baseMipLevel:level-1,mipLevelCount:1}),texture.createView({baseMipLevel:level,mipLevelCount:1}));
     }
@@ -359,6 +360,7 @@ async function start() {
   activateLive(core,{viewState,uploadScene,uploadObjects,setWater,setEnvironment,setTexture,setTextureDemand,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});
+
 
 
 

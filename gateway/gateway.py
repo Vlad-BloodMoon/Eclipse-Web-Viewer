@@ -1,7 +1,8 @@
-"""Eclipse Gateway: single local test session; does not expose a public relay."""
+"""Eclipse Gateway: local development or opt-in bounded HTTPS relay."""
 import argparse, base64, collections, hashlib, http.server, ipaddress, json, math
 import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client
 import lludp as udp
+from relay import Admission
 from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,warm_texture_decoder,texture_alpha,origin as cap_origin
 
 MAX_RESPONSE=2*1024*1024
@@ -70,7 +71,8 @@ class Session:
     def __init__(self, info):
         self.address,self.agent,self.session,self.code,self.width,self.height,self.assets=info
         self.key=secrets.token_urlsafe(32)
-        self.lock=threading.Lock(); self.events=collections.deque(); self.layers_dropped=0
+        self.lock=threading.Lock();self.event_ready=threading.Condition(self.lock);self.poll_slot=threading.Lock(); self.events=collections.deque(); self.layers_dropped=0; self.event_bytes=0
+        self.event_limit=4*1024*1024 if getattr(self.assets.config,'public_origin',None) else 32*1024*1024
         self.last_poll=time.monotonic(); self.stop=threading.Event()
         self.thread=None; self.closed=False
         self.seq=0; self.pending={}; self.seen=collections.OrderedDict()
@@ -82,15 +84,22 @@ class Session:
         self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1024*1024); self.sock.connect(self.address); self.sock.settimeout(.1)
 
     def event(self,kind,**data):
+        event=dict(type=kind,**data)
+        # Conservative estimate includes base64 payloads; limit memory per session.
+        size=len(data['data'])+128 if kind in ('objects','terrain') else len(json.dumps(event,ensure_ascii=True))+64
+        if size>self.event_limit:return
         with self.lock:
-            if len(self.events)>=MAX_EVENTS:
-                self.events.popleft(); self.layers_dropped+=1
-            self.events.append(dict(type=kind,**data))
+            while self.events and (len(self.events)>=MAX_EVENTS or self.event_bytes+size>self.event_limit):
+                _,old_size=self.events.popleft();self.event_bytes-=old_size;self.layers_dropped+=1
+            self.events.append((event,size));self.event_bytes+=size;self.event_ready.notify_all()
 
-    def poll(self):
-        with self.lock:
+    def poll(self,wait=0):
+        with self.event_ready:
             self.last_poll=time.monotonic()
-            events=[self.events.popleft() for _ in range(min(512,len(self.events)))]
+            if wait and not self.events and not self.closed:self.event_ready.wait_for(lambda:self.events or self.closed,timeout=wait)
+            events=[];total=0
+            while self.events and len(events)<512 and (not events or total+self.events[0][1]<=1024*1024):
+                event,size=self.events.popleft();self.event_bytes-=size;total+=size;events.append(event)
             return {'events':events,'closed':self.closed,'dropped':self.layers_dropped,'backlog':len(self.events),'cacheMisses':len(self.cache_misses)}
 
     def send(self,msg,body,reliable=False,zero=False):
@@ -215,22 +224,37 @@ class Session:
             except OSError: pass
             self.sock.close()
             self.event('status',message='Local session closed.')
-            with self.lock: self.closed=True
+            with self.event_ready: self.closed=True;self.event_ready.notify_all()
 
     def start(self):
         self.thread=threading.Thread(target=self.run,daemon=True); self.thread.start()
 
 class Gateway(http.server.ThreadingHTTPServer):
     daemon_threads=True
+    request_queue_size=64
+    def process_request(self,request,address):
+        if not self.http_slots.acquire(blocking=False):
+            self.shutdown_request(request);return
+        try:super().process_request(request,address)
+        except BaseException:self.http_slots.release();raise
+    def process_request_thread(self,request,address):
+        try:super().process_request_thread(request,address)
+        finally:self.http_slots.release()
+    def get_request(self):
+        sock,address=super().get_request();sock.settimeout(10);return sock,address
     def handle_error(self,request,client_address):
         if isinstance(sys.exc_info()[1],(BrokenPipeError,ConnectionAbortedError,ConnectionResetError)):
             return # browser canceled a local request or disconnected
+        if self.public:
+            print('Relay request failed ('+type(sys.exc_info()[1]).__name__+').',file=sys.stderr,flush=True);return
         super().handle_error(request,client_address)
     def __init__(self,config,web_dir):
         self.config=config; self.web_dir=web_dir
         self.session=None; self.session_lock=threading.Lock()
+        self.public=bool(config.public_origin);self.admission=Admission(config.max_sessions);self.http_slots=threading.BoundedSemaphore(config.max_http_requests)
         super().__init__(('127.0.0.1',config.port),Handler)
-        self.origin=f'http://127.0.0.1:{self.server_port}'
+        self.origin=config.public_origin or f'http://127.0.0.1:{self.server_port}'
+        self.host=urllib.parse.urlsplit(self.origin).netloc
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     extensions_map={**http.server.SimpleHTTPRequestHandler.extensions_map,'.wasm':'application/wasm','.mjs':'text/javascript'}
@@ -248,22 +272,39 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         body=json.dumps(data,ensure_ascii=True,allow_nan=False).encode()
         self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
     def trusted(self,post=False):
-        if self.headers.get('Host')!=f'127.0.0.1:{self.server.server_port}': return False
+        if self.headers.get('Host')!=self.server.host:return False
+        if self.server.public:
+            key=self.headers.get('X-Eclipse-Relay-Key','')
+            if not secrets.compare_digest(key,self.server.config.relay_key):return False
+            if self.headers.get('X-Forwarded-Proto')!='https':return False
+            try:ipaddress.ip_address(self.headers.get('X-Eclipse-Client-IP',''))
+            except ValueError:return False
+            if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):return False
         origin=self.headers.get('Origin')
         if post and origin!=self.server.origin: return False
         if origin is not None and origin!=self.server.origin: return False
         return True
     def authorized(self):
+        header=self.headers.get('Authorization','')
+        if not header.startswith('Bearer ') or len(header)!=50:return None
+        if self.server.public:return self.server.admission.get(header[7:])
         s=self.server.session
-        return s if s and secrets.compare_digest(self.headers.get('Authorization',''),'Bearer '+s.key) else None
+        return s if s and secrets.compare_digest(header,'Bearer '+s.key) else None
+    def do_HEAD(self):
+        if not self.trusted() or self.server.public:self.send_error(403);return
+        super().do_HEAD()
     def do_GET(self):
         if not self.trusted(): self.reply(403,{'error':'Local gateway only.'}); return
         if self.path=='/api/config':
-            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':CONCURRENT_ASSETS,'bandwidthKbps':self.server.config.bandwidth_kbps,'assetCache':bool(self.server.config.asset_cache)}); return
+            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':CONCURRENT_ASSETS,'bandwidthKbps':self.server.config.bandwidth_kbps,'assetCache':bool(self.server.config.asset_cache),'publicRelay':self.server.public,'rawTextures':self.server.config.raw_textures}); return
         if self.path=='/api/events':
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
-            data=session.poll(); data["diskCacheHits"]=session.assets.disk_hits; data["assetMetrics"]=session.assets.metrics(); self.reply(200,data); return
+            if not session.poll_slot.acquire(blocking=False):self.reply(429,{'error':'Event poll already active.'});return
+            try:
+                data=session.poll(wait=1.5 if self.server.public else 0);data["diskCacheHits"]=session.assets.disk_hits;data["assetMetrics"]=session.assets.metrics()
+            finally:session.poll_slot.release()
+            self.reply(200,data);return
         if self.path.startswith('/api/asset/'):
             session=self.authorized()
             if not session or session.closed: self.reply(401,{'error':'No session.'}); return
@@ -277,15 +318,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except Exception: self.reply(502,{'error':'Asset fetch failed.'})
             else:
                 try:
-                    self.send_response(200); self.send_header('Content-Type','image/png' if kind in ('texture','sculpt','data') else 'application/octet-stream'); self.send_header('Content-Length',str(len(data)));
-                    if kind=='texture': self.send_header('X-Texture-Alpha',texture_alpha(data))
+                    self.send_response(200); self.send_header('Content-Type','image/png' if kind in ('texture','sculpt','data') and not session.assets.config.raw_textures else 'application/octet-stream'); self.send_header('Content-Length',str(len(data)));
+                    if kind=='texture' and not session.assets.config.raw_textures: self.send_header('X-Texture-Alpha',texture_alpha(data))
                     self.end_headers(); self.wfile.write(data)
                 except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError): pass
             return
         if self.path.startswith('/api/'): self.reply(404,{'error':'Unknown endpoint.'}); return
+        if self.server.public:self.reply(404,{'error':'Unknown endpoint.'});return
         super().do_GET()
     def do_POST(self):
         if not self.trusted(True): self.reply(403,{'error':'Local gateway only.'}); return
+        if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length',[]))>1:
+            self.reply(400,{'error':'Invalid request framing.'});return
         if self.path=='/api/logout':
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
@@ -338,6 +382,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict): raise ValueError()
         except (ValueError,UnicodeError): self.reply(400,{'error':'Invalid login request.'}); return
+        if self.server.public:
+            first,last=data.get('first'),data.get('last')
+            if not isinstance(first,str) or not isinstance(last,str) or not first.strip() or not last.strip() or max(len(first),len(last))>64:
+                self.reply(400,{'error':'Invalid login name.'});return
+            # Reserve atomically, but do not hold locks while calling OpenSim.
+            account=(first.strip().casefold(),last.strip().casefold())
+            ip=str(ipaddress.ip_address(self.headers['X-Eclipse-Client-IP']))
+            code=self.server.admission.admit(ip,account)
+            if code!=200:self.reply(code,{'error':'Viewer login busy or limited; retry later.'});return
+            session=None
+            try:
+                info=authenticate(self.server.config,data)
+                session=Session(info);session.start()
+            except GatewayError as exc:self.reply(400,{'error':str(exc)})
+            except OSError:
+                if session:session.stop.set();session.sock.close();session=None
+                self.reply(502,{'error':'Unable to open simulator UDP circuit.'})
+            finally:self.server.admission.release(account,session)
+            if session:self.reply(200,{'key':session.key,'width':session.width,'height':session.height,'agent':session.agent.hex})
+            return
         with self.server.session_lock:
             if self.server.session and not self.server.session.closed:
                 self.reply(409,{'error':'One test session already active.'}); return
@@ -349,7 +413,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except OSError: self.reply(502,{'error':'Unable to open simulator UDP circuit.'})
 
 def parse_config(argv=None):
-    parser=argparse.ArgumentParser(description='Local Eclipse world gateway')
+    parser=argparse.ArgumentParser(description='Eclipse world gateway (local by default)')
     parser.add_argument('--login-uri',required=True)
     parser.add_argument('--sim-ip',action='append',required=True)
     parser.add_argument('--port-range',action='append',default=None,help='Allowed UDP range; default 8000-8100 and 9000-9100')
@@ -359,7 +423,20 @@ def parse_config(argv=None):
     parser.add_argument('--no-asset-cache',action='store_true',help='Disable persistent local asset cache')
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--web-dir',type=pathlib.Path,default=None)
+    parser.add_argument('--public-origin',help='Opt-in HTTPS origin behind trusted loopback reverse proxy')
+    parser.add_argument('--max-sessions',type=int,default=5)
+    parser.add_argument('--max-http-requests',type=int,default=64)
+    parser.add_argument('--max-asset-transfers',type=int,default=12)
     config=parser.parse_args(argv)
+    config.raw_textures=bool(config.public_origin)
+    config.relay_key=os.environ.get('ECLIPSE_RELAY_KEY','')
+    if not 1<=config.max_sessions<=50 or not 8<=config.max_http_requests<=256 or not 1<=config.max_asset_transfers<=32:parser.error('Invalid relay limits.')
+    config.asset_slots=threading.BoundedSemaphore(config.max_asset_transfers)
+    if config.public_origin:
+        u=urllib.parse.urlsplit(config.public_origin)
+        if u.scheme!='https' or not u.hostname or u.username or u.password or u.path or u.query or u.fragment:parser.error('Public origin must be an HTTPS origin without path.')
+        if len(config.relay_key)<32 or not config.relay_key.isascii():parser.error('Set ECLIPSE_RELAY_KEY to a secret of at least 32 ASCII characters.')
+        config.no_asset_cache=True
     if not 256<=config.bandwidth_kbps<=3000: parser.error("Bandwidth must be 256–3000 kbit/s.")
     config.asset_cache=None if config.no_asset_cache else pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home()/".cache")/"EclipseWebViewer"/"assets-v1"
     try:
@@ -367,6 +444,7 @@ def parse_config(argv=None):
         if uri.scheme not in ('https','http') or not uri.hostname or uri.username or uri.password or uri.query or uri.fragment: raise ValueError()
         if uri.port is not None and not 1<=uri.port<=65535: raise ValueError()
         config.insecure=uri.scheme=='http' and uri.hostname not in ('127.0.0.1','localhost')
+        if config.public_origin and config.insecure:parser.error('Public relay refuses remote plaintext grid login. Configure HTTPS or a local loopback login endpoint.')
         if config.insecure and not config.allow_http: parser.error('HTTP grid login is insecure; HTTPS is preferred. Use --allow-http only if you accept the risk.')
         config.sim_ips={str(ipaddress.IPv4Address(ip)) for ip in config.sim_ip}
         config.caps_origins={cap_origin(value) for value in config.caps_origin}
@@ -382,22 +460,25 @@ def main():
     config=parse_config()
     base=pathlib.Path(sys.executable).parent/'web' if getattr(sys,'frozen',False) else pathlib.Path(__file__).resolve().parent.parent/'dist'
     web_dir=config.web_dir or base
-    if not (web_dir/'index.html').is_file(): raise SystemExit('Web files missing; build the viewer or extract the full archive.')
-    print('Initializing local texture decoder (first start may take a moment)...',flush=True)
-    warm_texture_decoder()
+    if not config.public_origin and not (web_dir/'index.html').is_file(): raise SystemExit('Web files missing; build the viewer or extract the full archive.')
+    if not config.raw_textures:
+        print('Initializing local texture decoder (first start may take a moment)...',flush=True)
+        warm_texture_decoder()
     server=Gateway(config,web_dir)
-    print('Local viewer: '+server.origin+'/',flush=True)
+    print(('HTTPS relay behind trusted proxy: ' if server.public else 'Local viewer: ')+server.origin+'/',flush=True)
     if config.insecure: print('WARNING: Grid login uses HTTP; password hash can be intercepted and reused.',flush=True)
     print('Ctrl+C to stop the gateway.',flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally:
-        if server.session:
-            server.session.stop.set()
-            if server.session.thread: server.session.thread.join(timeout=3)
+        sessions=server.admission.all() if server.public else ([server.session] if server.session else [])
+        for session in sessions:session.stop.set()
+        for session in sessions:
+            if session.thread:session.thread.join(timeout=3)
         server.server_close()
 
 if __name__=='__main__': main()
+
 
 
 

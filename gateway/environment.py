@@ -48,7 +48,7 @@ def finite(v,low=-10000,high=10000):
 def asset_id(v):
     try:
         u=uuid.UUID(v)
-        return str(u) if u.int else None
+        return u.hex if u.int else None
     except (ValueError,TypeError,AttributeError): return None
 
 def clean_frame(frame,kind):
@@ -124,3 +124,4 @@ def environment_snapshot(data,now=None):
         x,y,z,w=rot
         result['sun']=[2*(x*x+w*w)-1,2*(x*z-y*w),-2*(x*y+z*w)]
     return result
+

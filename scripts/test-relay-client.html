@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>Relay client fixture</title><script type="module">
+import {TextureDecoder} from '../dist/texture-client.mjs';
+import {LocalAssetCache,clearAssetCache} from '../dist/asset-cache.mjs';
+const bytes=Uint8Array.from(atob('/0//UQAyAAAAAAAgAAAAIAAAAAAAAAAAAAAAIAAAACAAAAAAAAAAAAAEBwEBBwEBBwEBBwEB/1IADAAAAAEABQQEAAH/XAATQEBISFBISFBISFBISFBISFD/ZAAlAAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAA1AAH/k8+0CAmHw+cECB/PtAgEd9+ACAeAgICAgICAgICAgICAgICAgICAgP/Z'),c=>c.charCodeAt(0));
+let result;const decoder=new TextureDecoder();
+try{
+ const image=await decoder.decode('data',bytes.slice().buffer);
+ if(image.width!==32||image.height!==32||image.pixels.slice(0,4).join(',')!=='12,101,197,0')throw Error('Worker lost independent alpha channels');
+ const a=new LocalAssetCache('grid|a'),b=new LocalAssetCache('grid|b'),id='a'.repeat(32);
+ await a.put('texture',id,bytes.buffer);
+ const cached=await a.get('data',id);
+ if(!cached||new Uint8Array(cached).join(',')!==bytes.join(',')||await b.get('texture',id)!==null)throw Error('Cache isolation or round-trip failed');
+ a.stop();b.stop();await new Promise(r=>setTimeout(r,100));await clearAssetCache();
+ result={ok:true,message:'Browser worker decoded RGBA including zero alpha; IndexedDB raw cache round-trip, isolation and deletion passed'};
+}catch(e){result={ok:false,message:String(e.stack??e)};}finally{decoder.stop();}
+await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
+</script>

@@ -1,0 +1,28 @@
+# INCLUDE ONLY inside the existing HTTPS VirtualHost for bloodmoonpack.com.
+# Template, never install unchanged. Verify mod_proxy, mod_proxy_http,
+# mod_headers, mod_alias, mod_mime and mod_reqtimeout. Keep HTTP vhost redirect.
+# Existing DocumentRoot /var/www/BloodMoon; deploy only static dist contents.
+RedirectMatch 308 ^/eclipse$ /eclipse/
+ProxyPreserveHost On
+ProxyPass "/eclipse/api/" "http://127.0.0.1:8765/api/" connectiontimeout=3 timeout=20 retry=0
+ProxyPassReverse "/eclipse/api/" "http://127.0.0.1:8765/api/"
+<Location "/eclipse/api/">
+    LimitRequestBody 4096
+    RequestHeader set X-Eclipse-Relay-Key "REPLACE_WITH_RANDOM_SECRET_32_PLUS"
+    RequestHeader set X-Forwarded-Proto "https"
+    RequestHeader set X-Eclipse-Client-IP "expr=%{REMOTE_ADDR}"
+    Header always set Cache-Control "no-store"
+</Location>
+<Directory "/var/www/BloodMoon/eclipse">
+    Options -Indexes -ExecCGI
+    AllowOverride None
+    Require all granted
+    DirectoryIndex index.html
+    AddType application/wasm .wasm
+    AddType text/javascript .mjs
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "no-referrer"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    # Stable filenames: revalidate after updates; no stale JS/WASM mismatch.
+    Header set Cache-Control "no-cache"
+</Directory>

@@ -265,6 +265,7 @@ class Assets:
         ident=uuid.UUID(id)
         if not ident.int: raise AssetError('Null asset ID.')
         key=(kind,ident.hex)
+        raw_mode=getattr(self.config,'raw_textures',False)
         with self.lock:
             if key in self.cache:
                 self.cache.move_to_end(key); return self.cache[key]
@@ -282,6 +283,9 @@ class Assets:
         if not self.slots.acquire(blocking=False):
             with self.lock:self.busy+=1
             raise AssetBusy('Asset loader busy.')
+        global_slots=getattr(self.config,'asset_slots',None)
+        if global_slots and not global_slots.acquire(blocking=False):
+            self.slots.release();raise AssetBusy('Relay asset loader busy.')
         try:
             def download(endpoint):
                 if kind=='legacy':
@@ -306,14 +310,15 @@ class Assets:
                 with self.lock: self.fallback_recovered+=1
             transferred=time.monotonic()
             with self.lock:
-                self.downloads+=1; self.transfer_seconds+=transferred-start; self.download_bytes+=len(raw); self.decoding+=int(kind in ('texture','sculpt','data'))
+                self.downloads+=1; self.transfer_seconds+=transferred-start; self.download_bytes+=len(raw); self.decoding+=int(not raw_mode and kind in ('texture','sculpt','data'))
             try:
-                data=texture_png(raw,sculpt=kind=='sculpt',data_map=kind=='data') if kind in ('texture','sculpt','data') else raw
+                data=texture_png(raw,sculpt=kind=='sculpt',data_map=kind=='data') if not raw_mode and kind in ('texture','sculpt','data') else raw
             finally:
-                if kind in ('texture','sculpt','data'):
+                if not raw_mode and kind in ('texture','sculpt','data'):
                     with self.lock:
                         self.decoding-=1;self.decode_count+=1;self.decode_seconds+=time.monotonic()-transferred
             if len(data)>MAX_ASSET: raise AssetError('Converted asset exceeds size limit.')
+            if raw_mode:return data
             with self.lock:
                 if key not in self.cache:
                     self.cache[key]=data; self.bytes+=len(data)
@@ -326,7 +331,9 @@ class Assets:
             with self.lock: self.fetch_errors+=1;self.error_types[kind+' '+reason]+=1
             raise
         finally:
+            if global_slots:global_slots.release()
             self.slots.release()
+
 
 
 

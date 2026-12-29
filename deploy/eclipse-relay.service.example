@@ -1,0 +1,31 @@
+# Pilot only. Edit simulator addresses/ranges to actual authorized PRIVATE
+# routes, and confirm Robust local XML-RPC access before enabling.
+[Unit]
+Description=Eclipse web viewer bounded network relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/eclipse-relay
+EnvironmentFile=/etc/eclipse-relay/relay.env
+ExecStart=/usr/bin/python3 /opt/eclipse-relay/gateway/gateway.py --public-origin https://bloodmoonpack.com --login-uri http://127.0.0.1:8002/ --sim-ip REPLACE_WITH_VERIFIED_SIM_IP --port-range 9000-9100 --port 8765 --max-sessions 5 --max-http-requests 32 --max-asset-transfers 8 --no-asset-cache
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=384M
+CPUQuota=50%
+TasksMax=96
+IPAccounting=yes
+
+[Install]
+WantedBy=multi-user.target
