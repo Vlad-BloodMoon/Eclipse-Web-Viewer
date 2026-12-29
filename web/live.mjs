@@ -2,6 +2,7 @@ import {clearAssetCache} from './asset-cache.mjs';
 import {environmentAssets} from './environment.mjs';
 import {AssetLoader} from './assets.mjs';
 // Login only for an explicitly advertised same-origin HTTPS relay or loopback.
+export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-13'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
 export async function activateLive(core, callbacks) {
   const local=location.hostname==='127.0.0.1';
   if(!local&&location.protocol!=='https:')return;
@@ -10,7 +11,7 @@ export async function activateLive(core, callbacks) {
     const response=await fetch('./api/config',{cache:'no-store'});
     if(!response.ok)return;
     config=await response.json();
-    if(config.gateway!=='world-alpha-12'||(!local&&(!config.publicRelay||!config.rawTextures||config.insecure)))return;
+    if(!relayCompatible(config,local))return;
   } catch{return;}
   const panel=document.querySelector('#live');
   const login=document.querySelector('#login');

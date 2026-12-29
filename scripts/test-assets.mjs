@@ -221,3 +221,18 @@ deferred.beginFrame();deferred.request('texture',ids[0]);deferred.request('textu
 await new Promise(r=>setImmediate(r));assert.equal(deferred.textures.get(ids[0]),true);deferred.stop();
 console.log('Assets beyond former lifetime count, resident eviction, and local budget retry when demand changes passed');
 
+
+// A version bump must never silently hide the login UI.
+{
+ const {readFileSync}=await import('node:fs');
+ const {relayCompatible}=await import('../web/live.mjs');
+ const version=readFileSync(new URL('../gateway/gateway.py',import.meta.url),'utf8').match(/^VERSION='([^']+)'/m)[1];
+ const config={gateway:version,publicRelay:true,rawTextures:true,insecure:false};
+ assert.equal(relayCompatible(config),true);
+ assert.equal(relayCompatible({...config,gateway:'unsupported'}),false);
+ assert.equal(relayCompatible({...config,insecure:true}),false);
+ assert.equal(relayCompatible({...config,publicRelay:false}),false);
+ assert.equal(relayCompatible({...config,rawTextures:false}),false);
+ assert.equal(relayCompatible({gateway:version},true),true);
+ console.log('Gateway/client version handshake and HTTPS login guards passed');
+}
