@@ -6,6 +6,11 @@ if not browser: raise SystemExit('WebGPU fixture NOT RUN: Chromium not installed
 done=threading.Event()
 result={}
 class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path=='/dist/index.html?startup=1' and '--startup' in sys.argv:
+            html=(root/'dist/index.html').read_text()+(root/'scripts/test-viewer-startup.html').read_text()
+            b=html.encode();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
+        else: super().do_GET()
     def do_POST(self):
         if self.path!='/fixture-result': self.send_error(404);return
         n=int(self.headers.get('Content-Length','0'))
@@ -15,9 +20,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self,*args): pass
 with http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(root))) as server, tempfile.TemporaryDirectory() as profile, tempfile.TemporaryFile() as logs:
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    fixture='test-viewer-startup.html' if '--startup' in sys.argv else 'test-webgpu-materials.html'
-    url=f'http://127.0.0.1:{server.server_port}/scripts/{fixture}'
-    proc=subprocess.Popen([browser,'--headless=new','--no-sandbox','--disable-dev-shm-usage','--enable-unsafe-webgpu','--use-angle=swiftshader','--enable-features=Vulkan','--disable-vulkan-surface',f'--user-data-dir={profile}',url],stdout=logs,stderr=logs)
+    fixture='dist/index.html?startup=1' if '--startup' in sys.argv else 'scripts/test-webgpu-materials.html'
+    url=f'http://127.0.0.1:{server.server_port}/{fixture}'
+    proc=subprocess.Popen([browser,'--headless=new','--no-sandbox','--disable-dev-shm-usage','--enable-logging=stderr','--enable-unsafe-webgpu','--use-angle=swiftshader','--enable-features=Vulkan','--disable-vulkan-surface',f'--user-data-dir={profile}',url],stdout=logs,stderr=logs)
     try:
         for _ in range(90):
             if done.wait(1) or proc.poll() is not None: break
@@ -25,7 +30,9 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,d
             logs.seek(0); print(logs.read()[-6000:].decode(errors='replace'))
             raise SystemExit('WebGPU fixture NOT RUN: browser exited or no result in 90s')
         print(result.get('message'))
-        if result.get('ok') is not True: raise SystemExit(1)
+        if result.get('ok') is not True:
+            logs.seek(0); print(logs.read()[-12000:].decode(errors='replace'))
+            raise SystemExit(1)
     finally:
         if proc.poll() is None:
             proc.terminate()

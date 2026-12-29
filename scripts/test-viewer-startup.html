@@ -1,12 +1,9 @@
-<!doctype html><meta charset="utf-8"><title>Built viewer startup regression</title>
-<iframe id="viewer" src="/dist/index.html" style="width:800px;height:600px"></iframe>
-<pre id="result">Running</pre>
 <script type="module">
-const frame=document.querySelector('#viewer');
+const resultNode=document.createElement('pre');resultNode.hidden=true;document.body.append(resultNode);
 let result={ok:false,message:'Viewer timeout'};
 for(let i=0;i<120;i++){
  await new Promise(resolve=>setTimeout(resolve,250));
- const doc=frame.contentDocument,canvas=doc?.querySelector('#scene'),status=doc?.querySelector('#status')?.textContent??'';
+ const doc=document,canvas=doc?.querySelector('#scene'),status=doc?.querySelector('#status')?.textContent??'';
  if(status.includes('Terrain decoded in the browser')&&canvas?.width>=100&&doc.querySelector('#gpu')?.textContent.includes('WebGPU')){
   // Wait for the first draw and asynchronous device error reporting.
   await new Promise(resolve=>setTimeout(resolve,1000));
@@ -16,6 +13,6 @@ for(let i=0;i<120;i++){
  if(status.includes('WebGPU error')||status.includes('before initialization')||status.includes('GPU device lost')){result.message=status;break;}
  result.message='Viewer startup timeout: '+status;
 }
-document.querySelector('#result').textContent=JSON.stringify(result);
+resultNode.textContent=JSON.stringify(result);
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>

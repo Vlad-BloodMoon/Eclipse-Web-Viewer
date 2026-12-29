@@ -20,8 +20,8 @@ async function start() {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('No compatible WebGPU adapter was found.');
   const device = await adapter.requestDevice();
-  device.lost.then(info => { alive = false; reset.disabled = true; document.querySelector('#file').disabled=true; document.querySelector('#sample').disabled=true; status.textContent = 'GPU device lost: ' + info.message + '. Reload to retry.'; });
-  device.addEventListener('uncapturederror', event => { alive=false; reset.disabled=true; document.querySelector('#file').disabled=true; document.querySelector('#sample').disabled=true; status.textContent = 'WebGPU error: ' + event.error.message; });
+  device.lost.then(info => { if(!alive)return; alive = false; reset.disabled = true; document.querySelector('#file').disabled=true; document.querySelector('#sample').disabled=true; status.textContent = 'GPU device lost: ' + info.message + '. Reload to retry.'; });
+  device.addEventListener('uncapturederror', event => { if(!alive)return; alive=false; reset.disabled=true; document.querySelector('#file').disabled=true; document.querySelector('#sample').disabled=true; status.textContent = 'WebGPU error: ' + event.error.message; });
   const result = await fetch('./eclipse_core.wasm');
   if (!result.ok) throw new Error('WebAssembly module missing. Build the project first.');
   const { instance } = await WebAssembly.instantiate(await result.arrayBuffer());
