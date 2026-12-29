@@ -2,14 +2,17 @@
 import {TextureDecoder} from '../dist/texture-client.mjs';
 import {LocalAssetCache,clearAssetCache} from '../dist/asset-cache.mjs';
 const bytes=Uint8Array.from(atob('/0//UQAyAAAAAAAgAAAAIAAAAAAAAAAAAAAAIAAAACAAAAAAAAAAAAAEBwEBBwEBBwEBBwEB/1IADAAAAAEABQQEAAH/XAATQEBISFBISFBISFBISFBISFD/ZAAlAAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAA1AAH/k8+0CAmHw+cECB/PtAgEd9+ACAeAgICAgICAgICAgICAgICAgICAgP/Z'),c=>c.charCodeAt(0));
-let result;const decoder=new TextureDecoder();
+let result;const decoder=new TextureDecoder(2);
 try{
- const image=await decoder.decode('data',bytes.slice().buffer);
+ const [image,second]=await Promise.all([decoder.decode('data',bytes.slice().buffer),decoder.decode('texture',bytes.slice().buffer)]);
+ if(second.width!==32||decoder.completed!==2||decoder.lanes.some(l=>!l.worker))throw Error('Parallel worker pool failed');
  if(image.width!==32||image.height!==32||image.pixels.slice(0,4).join(',')!=='12,101,197,0')throw Error('Worker lost independent alpha channels');
  const a=new LocalAssetCache('grid|a'),b=new LocalAssetCache('grid|b'),id='a'.repeat(32);
  await a.put('texture',id,bytes.buffer);
  const cached=await a.get('data',id);
  if(!cached||new Uint8Array(cached).join(',')!==bytes.join(',')||await b.get('texture',id)!==null)throw Error('Cache isolation or round-trip failed');
+ await a.put('pbr',id,Uint8Array.of(1,2).buffer);
+ if(new Uint8Array(await a.get('pbr',id)).join(',')!=='1,2'||new Uint8Array(await a.get('texture',id)).join(',')!==bytes.join(','))throw Error('PBR cache key collision');
  a.stop();b.stop();await new Promise(r=>setTimeout(r,100));await clearAssetCache();
  result={ok:true,message:'Browser worker decoded RGBA including zero alpha; IndexedDB raw cache round-trip, isolation and deletion passed'};
 }catch(e){result={ok:false,message:String(e.stack??e)};}finally{decoder.stop();}

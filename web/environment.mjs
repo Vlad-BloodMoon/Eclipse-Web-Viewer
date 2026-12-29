@@ -82,9 +82,9 @@ struct V{@builtin(position) pos:vec4f,@location(0) ndc:vec2f};
  let sa=max(dot(ray,env.sun.xyz),0.0);let ma=max(dot(ray,env.moon.xyz),0.0);
  let glow=env.sun.w*(pow(sa,24.0)*.20+pow(sa,450.0/max(env.sunlight.w,.1))*.7);
  let moon=env.moon.w*pow(ma,1600.0/max(env.atmosphere.x,.1));
- let uv=ray.xz/max(el,.07)*env.cloudMotion.z+env.cloudMotion.xy*env.atmosphere.w*.001;
+ let uv=ray.xz/max(el,.15)*env.cloudMotion.z+env.cloudMotion.xy*env.atmosphere.w*.001;
  let noise=textureSample(cloudTex,smp,uv).r;
- let clouds=smoothstep(1.0-env.cloud.w-.1,1.0-env.cloud.w+.1,noise)*env.cloudMotion.w*env.cloud.w*smoothstep(.02,.18,el);
+ let clouds=smoothstep(1.0-env.cloud.w-.1,1.0-env.cloud.w+.1,noise)*env.cloudMotion.w*env.cloud.w*smoothstep(.10,.30,el);
  let col=mix(sky+env.sunlight.rgb*glow+vec3f(.7,.78,1)*moon,env.cloud.rgb*day,clouds);
  return vec4f(clamp(col,vec3f(0),vec3f(1)),1);
 }`;
@@ -112,3 +112,4 @@ struct V{@builtin(position) pos:vec4f,@location(0) world:vec3f};
  let fog=1.0-exp(-d*max(env.water.w,.1)*.00007);
  return vec4f(clamp(mix(base,env.horizon.rgb*day,fog),vec3f(0),vec3f(1)),.78+fresnel*.2);
 }`;
+

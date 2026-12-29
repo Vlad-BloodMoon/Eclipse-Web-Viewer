@@ -72,7 +72,7 @@ function vector(v,len,fallback,lo=0,hi=1){
  if(!Array.isArray(v)||v.length!==len)throw Error('Invalid material vector');
  return v.map(x=>finite(x,0,lo,hi));
 }
-function readMaterialLLSD(bytes){if(bytes.length>MATERIAL_LIMIT)throw Error('Material too large');const r=new LLSD(bytes),value=r.value();if(r.i!==bytes.length)throw Error('Trailing material data');return value;}
+function readMaterialLLSD(bytes,allowTerminator=false){if(bytes.length>MATERIAL_LIMIT)throw Error('Material too large');const r=new LLSD(bytes),value=r.value();if(r.i!==bytes.length&&!(allowTerminator&&r.i+1===bytes.length&&bytes[r.i]===0))throw Error('Trailing material data');return value;}
 export async function decodeLegacyMaterial(bytes,id){
  if(bytes.length>MATERIAL_LIMIT)throw Error('Compressed material too large');
  const values=readMaterialLLSD(await inflate(bytes,MATERIAL_LIMIT));
@@ -83,7 +83,8 @@ export async function decodeLegacyMaterial(bytes,id){
  return {kind:'legacy',mode,cutoff:finite(m.AlphaMaskCutoff,0,0,255)/255,normal:map('Norm'),specular:map('Spec'),specularColor:vector(m.SpecColor,4,[255,255,255,255],0,255).map(x=>x/255),specularExponent:finite(m.SpecExp,51,0,255)/255,environment:finite(m.EnvIntensity,0,0,255)/255};
 }
 export function decodePbrMaterial(bytes){
- const e=readMaterialLLSD(bytes);
+ // Firestorm/OpenSim material assets may include one C-string NUL terminator.
+ const e=readMaterialLLSD(bytes,true);
  if(!e||!['1.0','1.1'].includes(e.version)||e.type!=='GLTF 2.0'||typeof e.data!=='string')throw Error('Invalid glTF material envelope');
  const g=JSON.parse(e.data),m=g.materials?.[0];
  if(g.asset?.version!=='2.0'||!Array.isArray(g.materials)||g.materials.length!==1||!m||typeof m!=='object')throw Error('Invalid glTF material');
@@ -102,7 +103,7 @@ export function decodePbrMaterial(bytes){
 }
 
 export class AssetLoader {
- constructor(auth,onChange,onTexture,concurrency=4,rawTextures=false,cacheScope=null){this.disk=rawTextures&&cacheScope&&typeof indexedDB!=='undefined'?new LocalAssetCache(cacheScope):null;this.rawTextures=rawTextures;this.decoder=rawTextures?new TextureDecoder():null;this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.materialBytes=0;this.resident=new Map();this.localDeferred=new Set();this.negative=new Map();this.lastDemand=new Set();this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.dataTextures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();}
+ constructor(auth,onChange,onTexture,concurrency=4,rawTextures=false,cacheScope=null){this.disk=rawTextures&&cacheScope&&typeof indexedDB!=='undefined'?new LocalAssetCache(cacheScope):null;this.rawTextures=rawTextures;this.decoder=rawTextures?new TextureDecoder():null;this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(rawTextures?6:4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.materialBytes=0;this.resident=new Map();this.localDeferred=new Set();this.negative=new Map();this.lastDemand=new Set();this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.dataTextures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();this.bodyMs=0;this.bodyCount=0;this.materialDecodeMs=0;this.materialDecodeCount=0;}
  map(kind){return kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:kind==='legacy'?this.legacy:kind==='pbr'?this.pbr:kind==='data'?this.dataTextures:this.textures;}
  request(kind,id,priority=0){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
@@ -155,15 +156,16 @@ export class AssetLoader {
        if(error.busy){this.busyCount++;this.pauseUntil=Math.max(this.pauseUntil,performance.now()+1200);const want=this.desired.get(key);if(want)this.queue.set(key,{...want,key,frame:this.frame});}
        else if(error.retryable&&!this.retried.has(key)){this.retried.add(key);this.retrying.set(key,setTimeout(()=>{this.retrying.delete(key);const want=this.desired.get(key);if(want&&!this.closed)this.request(want.kind,want.id,want.priority);},5000));}
        else if(error.message?.includes('budget')){this.localDeferred.add(key);this.retried.delete(key);}
-       else{this.rememberFailure(kind,id);this.retried.delete(key);this.failures++;const reason=kind+' '+(error.status?'HTTP '+error.status:'decode/transport');this.failureTypes.set(reason,(this.failureTypes.get(reason)??0)+1);}
+       else{this.rememberFailure(kind,id);this.retried.delete(key);this.failures++;const reason=kind+' '+(error.status?'HTTP '+error.status:(error.materialReason??'decode/transport'));this.failureTypes.set(reason,(this.failureTypes.get(reason)??0)+1);}
      }}).finally(()=>{
        this.active--;this.inflight.delete(key);if(!this.queue.has(key))this.pending.delete(key);
        if(!this.closed){if(!this.retrying.has(key)&&!this.queue.has(key))this.onChange(kind,id);this.schedule();}
      });
    }
  }
+ async readBody(response){const start=performance.now();try{return await response.arrayBuffer();}finally{this.bodyMs+=performance.now()-start;this.bodyCount++;}}
  async fetch(kind,id){
-   const cachedKind=kind==='mesh'||kind==='texture'||kind==='sculpt'||kind==='data';
+   const cachedKind=kind==='mesh'||kind==='texture'||kind==='sculpt'||kind==='data'||kind==='pbr';
    let cached=this.disk&&cachedKind?await this.disk.get(kind,id):null,response;
    if(cached){
     response=new Response(cached,{status:200});
@@ -171,13 +173,17 @@ export class AssetLoader {
    catch(error){const failure=Error(String(error.message??error));failure.retryable=true;throw failure;}
    if(!response.ok){const error=Error('Asset fetch failed: '+response.status);error.status=response.status;error.busy=response.status===503;error.retryable=[502,504].includes(response.status);throw error;}
    if(kind==='legacy'||kind==='pbr'){
-     const bytes=new Uint8Array(await response.arrayBuffer());
-     const data=kind==='legacy'?await decodeLegacyMaterial(bytes,id):decodePbrMaterial(bytes);
+     const raw=await this.readBody(response),bytes=new Uint8Array(raw),start=performance.now();
+     let data;
+     try{data=kind==='legacy'?await decodeLegacyMaterial(bytes,id):decodePbrMaterial(bytes);}
+     catch(error){const msg=String(error.message??'');error.materialReason=error instanceof SyntaxError?'JSON syntax':/^(Invalid |Unsupported |Trailing |Truncated |Excess |Material |Compressed )/.test(msg)&&msg.length<80?msg:'material decode';throw error;}
+     finally{this.materialDecodeMs+=performance.now()-start;this.materialDecodeCount++;}
+     if(kind==='pbr'&&this.disk&&!cached&&!this.closed)this.disk.put(kind,id,raw);
      if(!this.closed)this.storeResident(kind,id,data,Math.max(1024,bytes.byteLength*4));
    }else if(kind==='mesh'){
-     const raw=await response.arrayBuffer(),data=await decodeMesh(new Uint8Array(raw));if(this.disk&&!cached&&!this.closed)this.disk.put(kind,id,raw);if(!this.closed){const bytes=[data,...data.alternatives].reduce((total,level)=>total+level.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+(f.normals?.byteLength??0)+f.uv.byteLength+f.indices.byteLength:0),0),0);this.storeResident(kind,id,data,bytes);}
+     const raw=await this.readBody(response),data=await decodeMesh(new Uint8Array(raw));if(this.disk&&!cached&&!this.closed)this.disk.put(kind,id,raw);if(!this.closed){const bytes=[data,...data.alternatives].reduce((total,level)=>total+level.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+(f.normals?.byteLength??0)+f.uv.byteLength+f.indices.byteLength:0),0),0);this.storeResident(kind,id,data,bytes);}
    }else if(this.rawTextures){
-     const raw=await response.arrayBuffer(),saved=this.disk&&!cached?raw.slice(0):null;
+     const raw=await this.readBody(response),saved=this.disk&&!cached?raw.slice(0):null;
      const result=await this.decoder.decode(kind,raw);if(saved&&!this.closed)this.disk.put(kind,id,saved);
      if(this.closed)return;
      const {width,height,pixels,alpha}=result;
@@ -196,6 +202,7 @@ export class AssetLoader {
  }
  stop(){this.closed=true;this.decoder?.stop();this.disk?.stop();clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.resident.clear();this.localDeferred.clear();this.negative.clear();this.lastDemand.clear();this.retried.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();this.dataTextures.clear();this.legacy.clear();this.pbr.clear();}
 }
+
 
 
 

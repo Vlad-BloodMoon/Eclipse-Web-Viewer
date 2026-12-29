@@ -11,6 +11,7 @@ MAX_ASSET=16*1024*1024
 MAX_CAPS=256*1024
 MAX_MATERIAL=256*1024
 CONCURRENT_ASSETS=4
+RAW_CONCURRENT_ASSETS=6
 DISK_LIMIT=512*1024*1024
 DISK_FILES=4096
 CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset','ExtEnvironment','EnvironmentSettings','RenderMaterials')
@@ -229,7 +230,7 @@ class DiskCache:
 class Assets:
     def __init__(self,config,seed,agent=None):
         self.config=config; self.seed=seed; self.caps={}; self.ready=False; self.lock=threading.Lock()
-        self.slots=threading.BoundedSemaphore(CONCURRENT_ASSETS); self.cache=collections.OrderedDict(); self.bytes=0
+        self.slots=threading.BoundedSemaphore(RAW_CONCURRENT_ASSETS if getattr(config,"raw_textures",False) else CONCURRENT_ASSETS); self.cache=collections.OrderedDict(); self.bytes=0
         self.disk=DiskCache(config.asset_cache,config.login_uri+"|"+str(agent)) if agent and getattr(config,"asset_cache",None) else None
         self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0; self.attempts=0; self.fetch_errors=0; self.decode_count=0; self.decoding=0; self.busy=0; self.error_types=collections.Counter();self.fallback_attempts=0;self.fallback_recovered=0
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
@@ -333,6 +334,7 @@ class Assets:
         finally:
             if global_slots:global_slots.release()
             self.slots.release()
+
 
 
 

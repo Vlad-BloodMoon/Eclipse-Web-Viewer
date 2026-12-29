@@ -8,7 +8,7 @@ function open(){
   req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('Cache blocked'));
  });
 }
-const key=(scope,kind,id)=>scope+'|'+(kind==='mesh'?'mesh':'image')+'|'+id;
+const key=(scope,kind,id)=>scope+'|'+(kind==='mesh'||kind==='pbr'?kind:'image')+'|'+id;
 export class LocalAssetCache{
  constructor(scope){this.scope=scope;this.db=open().catch(()=>null);this.hits=0;this.closed=false;}
  async get(kind,id){
@@ -41,3 +41,4 @@ export class LocalAssetCache{
 export function clearAssetCache(){
  return new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(DB);r.onsuccess=()=>resolve();r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('Close other Eclipse tabs first.'));});
 }
+

@@ -157,6 +157,14 @@ console.log('Mesh LOD fallback, budget priority, complete-object budget and holl
  const textureId=texture.toString('hex');
  const gltf={asset:{version:'2.0'},materials:[{pbrMetallicRoughness:{baseColorFactor:[.6,.4,.2,.3],baseColorTexture:{index:0,extensions:{KHR_texture_transform:{offset:[.1,.2],scale:[2,3],rotation:0}}},metallicFactor:.7,roughnessFactor:.4},normalTexture:{index:1},alphaMode:'MASK',alphaCutoff:.4,doubleSided:true}],textures:[{source:0},{source:1}],images:[{uri:textureId},{uri:normal.toString('hex')}]};
  const envelope=g=>cat(bytes('<?llsd/binary?>\n'),llsd({version:'1.1',type:'GLTF 2.0',data:JSON.stringify(g)}));
+ // Anonymized structural reproduction of Sandbox_BM material (29 Dec 2026).
+ const live={asset:{version:'2.0'},images:Array.from({length:4},()=>({uri:'11111111-1111-1111-1111-111111111111'})),materials:[{normalTexture:{index:1},occlusionTexture:{index:3},pbrMetallicRoughness:{baseColorTexture:{index:0},metallicFactor:0,metallicRoughnessTexture:{index:2}}}],textures:Array.from({length:4},(_,source)=>({source}))};
+ const liveBytes=cat(bytes('<? LLSD/Binary ?>\n'),llsd({data:JSON.stringify(live),type:'GLTF 2.0',version:'1.1'}),Buffer.from([0]));
+ const liveMaterial=decodePbrMaterial(liveBytes);
+ assert.equal(liveMaterial.metallic,0);assert.equal(liveMaterial.roughness,1);
+ for(const map of ['base','normal','metallicRoughness','occlusion'])assert.equal(liveMaterial[map].id,'11'.repeat(16));
+ assert.throws(()=>decodePbrMaterial(cat(liveBytes,Buffer.from([0]))),/Trailing/);
+ assert.throws(()=>decodePbrMaterial(cat(liveBytes.subarray(0,-1),Buffer.from([1]))),/Trailing/);
  const pbr=decodePbrMaterial(envelope(gltf));assert.equal(pbr.base.id,textureId);assert.equal(pbr.normal.id,normal.toString('hex'));assert.equal(pbr.metallic,.7);assert.equal(pbr.doubleSided,true);
  assert.deepEqual(alphaPolicy(pbr),{mode:6,cutoff:.4});assert.deepEqual(pbrUV(.5,.75,pbr.base),[1.1,.95]);assert.equal(textureHasBlend(6),false);assert.equal(textureHasBlend(7),true);
  assert.throws(()=>decodePbrMaterial(envelope({...gltf,images:[{uri:'https://example.invalid/texture'}]})),/UUID/);
@@ -212,3 +220,4 @@ deferred.fetch=async(kind,id)=>deferred.textures.set(id,true);
 deferred.beginFrame();deferred.request('texture',ids[0]);deferred.request('texture',ids[1]);deferred.endFrame();
 await new Promise(r=>setImmediate(r));assert.equal(deferred.textures.get(ids[0]),true);deferred.stop();
 console.log('Assets beyond former lifetime count, resident eviction, and local budget retry when demand changes passed');
+

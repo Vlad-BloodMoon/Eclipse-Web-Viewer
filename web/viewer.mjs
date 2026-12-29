@@ -30,7 +30,7 @@ async function start() {
   function setEnvironment(value){
     clearInterval(environmentTimer);environment=value??null;environmentStart=performance.now();environmentBinds.clear();
     document.querySelector("#environment-status").textContent=environment?environment.source+" · local interpolated sky/water":"No usable grid environment · fallback sky/water";
-    if(environment)environmentTimer=setInterval(()=>{if(!document.hidden&&alive)invalidate();},200);
+    if(environment)environmentTimer=setInterval(()=>{if(!document.hidden&&alive)invalidate();},1000/30);
     invalidate();
   }
   function clearAssets(){for(const t of litBindings.values())t.buffer.destroy();litBindings.clear();for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;clearInterval(environmentTimer);environment=null;environmentBinds.clear();document.querySelector("#environment-status").textContent="Default preview";}
@@ -360,6 +360,7 @@ async function start() {
   activateLive(core,{viewState,uploadScene,uploadObjects,setWater,setEnvironment,setTexture,setTextureDemand,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});
+
 
 
 

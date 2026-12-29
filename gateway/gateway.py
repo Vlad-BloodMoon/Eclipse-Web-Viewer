@@ -3,12 +3,12 @@ import argparse, base64, collections, hashlib, http.server, ipaddress, json, mat
 import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client
 import lludp as udp
 from relay import Admission
-from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,warm_texture_decoder,texture_alpha,origin as cap_origin
+from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,RAW_CONCURRENT_ASSETS,warm_texture_decoder,texture_alpha,origin as cap_origin
 
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-12'
+VERSION='world-alpha-13'
 
 class GatewayError(Exception): pass
 
@@ -296,7 +296,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if not self.trusted(): self.reply(403,{'error':'Local gateway only.'}); return
         if self.path=='/api/config':
-            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':CONCURRENT_ASSETS,'bandwidthKbps':self.server.config.bandwidth_kbps,'assetCache':bool(self.server.config.asset_cache),'publicRelay':self.server.public,'rawTextures':self.server.config.raw_textures}); return
+            self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':min(self.server.config.max_asset_transfers,RAW_CONCURRENT_ASSETS if self.server.config.raw_textures else CONCURRENT_ASSETS),'bandwidthKbps':self.server.config.bandwidth_kbps,'assetCache':bool(self.server.config.asset_cache),'publicRelay':self.server.public,'rawTextures':self.server.config.raw_textures}); return
         if self.path=='/api/events':
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
@@ -478,6 +478,7 @@ def main():
         server.server_close()
 
 if __name__=='__main__': main()
+
 
 
 
