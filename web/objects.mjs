@@ -200,7 +200,11 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    const dot=view&&distance>0?(dx*view.at[0]+dy*view.at[1]+dz*view.at[2])/distance:1;
    // Large nearby objects and objects in front of the camera receive assets
    // first. Behind-camera objects still render and can be prefetched later.
-   const priority=Math.max(0,distance-radius)+(dot<-.2?view.far:dot<.4?view.far*.35:0);
+   // Projected size matters: a building further away can occupy more of
+   // the screen than a little prim next to the avatar. Bound the off-axis
+   // penalty independently of the chosen draw distance.
+   const sizeWeight=Math.sqrt(Math.max(1,Math.min(16,Math.max(...o.scale)/2)));
+   const priority=Math.max(0,distance-radius)/sizeWeight+(dot<-.2?80:dot<.4?28:0);
    const avatarDistance=position?Math.hypot(...t.pos.map((v,i)=>v-position[i])):distance;order.push({o,t,distance:Math.min(distance,avatarDistance),priority});
  }
  // Render actual mesh assets before tessellated sculpties or diagnostic boxes.
@@ -213,6 +217,9 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  for(const {o,t,priority,distance,geom:primitive} of order){
   const av=o.pcode===47;if(av){avatars++;if(!markers)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
   let loaded=o.meshId?meshes.get(o.meshId):null;
+  if(o.meshId&&!loaded&&!meshes.has(o.meshId)){
+    for(const id of new Set(Object.values(o.renderMaterials??{})))request('pbr',id,priority-3);
+  }
   if(loaded){
     meshCandidates++;
     const levels=[loaded,...(loaded.alternatives??[])],angular=Math.max(...o.scale)/Math.max(1,distance);
@@ -339,6 +346,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  }
  return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }
+
 
 
 

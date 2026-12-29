@@ -109,7 +109,7 @@ export class AssetLoader {
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
    if(!['mesh','sculpt','legacy','pbr','texture','data'].includes(kind))return;
    const map=this.map(kind),key=kind+id;
-   this.desired.set(key,{kind,id,priority});if(this.retrying.has(key)||this.localDeferred.has(key))return;
+   const previous=this.desired.get(key);priority=Math.min(previous?.priority??Infinity,priority);this.desired.set(key,{kind,id,priority});if(this.retrying.has(key)||this.localDeferred.has(key))return;
    if(map.has(id))return;
    const queued=this.queue.get(key);
    if(queued){queued.priority=queued.frame===this.frame?Math.min(queued.priority,priority):priority;queued.frame=this.frame;return;}
@@ -144,9 +144,21 @@ export class AssetLoader {
    while(this.negative.size>1024){const old=this.negative.keys().next().value,entry=this.negative.get(old);this.negative.delete(old);this.map(entry.kind).delete(entry.id);this.onChange(entry.kind,entry.id);}
  }
 
+ refill(){
+   if(this.queue.size>this.concurrency)return;
+   const missing=[];
+   for(const [key,item] of this.desired){
+     if(!this.pending.has(key)&&!this.retrying.has(key)&&!this.localDeferred.has(key)&&!this.map(item.kind).has(item.id))missing.push(item);
+   }
+   missing.sort((a,b)=>a.priority-b.priority);
+   for(const item of missing.slice(0,Math.max(0,2048-this.pending.size))){
+     const key=item.kind+item.id;this.pending.add(key);this.queue.set(key,{...item,key,frame:this.frame});
+   }
+ }
  schedule(){if(this.scheduled||this.closed)return;this.scheduled=true;queueMicrotask(()=>{this.scheduled=false;this.pump();});}
  pump(){
    if(performance.now()<this.pauseUntil){if(!this.pauseTimer)this.pauseTimer=setTimeout(()=>{this.pauseTimer=0;this.schedule();},Math.max(1,this.pauseUntil-performance.now()));return;}
+   if(!this.closed&&this.active<this.concurrency)this.refill();
    while(!this.closed&&this.active<this.concurrency&&this.queue.size){
      let next,mesh,texture;for(const item of this.queue.values()){if(!next||item.priority<next.priority)next=item;if(item.kind!=='texture'&&item.kind!=='data'&&(!mesh||item.priority<mesh.priority))mesh=item;if((item.kind==='texture'||item.kind==='data')&&(!texture||item.priority<texture.priority))texture=item;}
      const kinds=[...this.inflight.keys()];

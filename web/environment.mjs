@@ -1,7 +1,7 @@
 // Local, independent EEP renderer. The gateway supplies only bounded fields.
 // Time is monotonic since the received phase, never additional grid polling.
-export const ENV_BYTES=256;
-export const ENV_WGSL='struct Env{forward:vec4f,right:vec4f,up:vec4f,eye:vec4f,horizon:vec4f,zenith:vec4f,sun:vec4f,water:vec4f,ambient:vec4f,sunlight:vec4f,moon:vec4f,atmosphere:vec4f,cloud:vec4f,cloudMotion:vec4f,waves:vec4f,waterParams:vec4f};';
+export const ENV_BYTES=320;
+export const ENV_WGSL='struct Env{forward:vec4f,right:vec4f,up:vec4f,eye:vec4f,horizon:vec4f,zenith:vec4f,sun:vec4f,water:vec4f,ambient:vec4f,sunlight:vec4f,moon:vec4f,atmosphere:vec4f,cloud:vec4f,cloudMotion:vec4f,waves:vec4f,waterParams:vec4f,cloudDensity:vec4f,cloudDetail:vec4f,optics:vec4f,celestial:vec4f};';
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const phase=x=>((x%1)+1)%1;
 const mix=(a,b,t)=>a+(b-a)*t;
@@ -39,7 +39,7 @@ export function sampleEnvironment(env,seconds=0,altitude=0){
 }
 export function environmentAssets(env,seconds,altitude){
  const s=sampleEnvironment(env,seconds,altitude);
- return [s.cloud_id,s.normal_map].filter(Boolean).map(id=>({kind:'data',id}));
+ return [...[s.cloud_id,s.normal_map].filter(Boolean).map(id=>({kind:'data',id})),...[s.sun_id,s.moon_id].filter(Boolean).map(id=>({kind:'texture',id}))];
 }
 function direction(q,fallback){
  if(!q)return fallback;
@@ -48,27 +48,41 @@ function direction(q,fallback){
 }
 const scalar=(v,d,min=0,max=1)=>Number.isFinite(v)?clamp(v,min,max):d;
 const vec=(v,d,min=0,max=1)=>Array.isArray(v)&&v.length===d.length&&v.every(Number.isFinite)?v.map(x=>clamp(x,min,max)):d;
-export function packEnvironment(s,view,seconds=0,cloudReady=false,waterReady=false){
+export function packEnvironment(s,view,seconds=0,cloudReady=false,waterReady=false,sunReady=false,moonReady=false){
  const sun=direction(s.sun_rotation,vec(s.sun,[0,.8,-.6],-1,1)),moon=direction(s.moon_rotation,sun.map(x=>-x));
  const sunOn=clamp(sun[1]*8+.2,0,1),moonOn=clamp(moon[1]*8,0,1);
  return new Float32Array([...view,
-  ...vec(s.horizon,[.52,.75,.86]),scalar(s.haze_horizon,.15),
-  ...vec(s.density,[.18,.38,.68]),scalar(s.haze_density,.12),
+  ...vec(s.horizon,[.52,.75,.86],0,4),scalar(s.haze_horizon,.15),
+  ...vec(s.density,[.18,.38,.68],0,4),scalar(s.haze_density,.12,0,4),
   ...sun,sunOn,...vec(s.water,[.075,.29,.42]),scalar(s.water_fog_density,4,0,64),
   ...vec(s.ambient,[.20,.20,.20],0,4),scalar(s.gamma,1,.1,8),
   ...vec(s.sunlight,[1,.95,.85],0,4),scalar(s.sun_scale,1,.1,10),
   ...moon,moonOn*scalar(s.moon_brightness,.5,0,2),
-  scalar(s.moon_scale,1,.1,10),scalar(s.star_brightness,0,0,500),scalar(s.density_multiplier,.001,0,.1),seconds%36000,
-  ...vec(s.cloud_color,[.8,.8,.8]),scalar(s.cloud_shadow,0),
-  ...vec(s.cloud_scroll,[0,0],-20,20),scalar(s.cloud_scale,.42,.01,4),cloudReady?1:0,
+  scalar(s.moon_scale,1,.1,10),scalar(s.star_brightness,0,0,500),scalar(s.density_multiplier,.0001,0,.1),seconds%36000,
+  ...vec(s.cloud_color,[.8,.8,.8],0,4),scalar(s.cloud_shadow,0),
+  ...vec(s.cloud_scroll,[0,0],-20,20),scalar(s.cloud_scale,.42,0,4),cloudReady?1:0,
   ...vec(s.wave1,[1,1],-20,20),...vec(s.wave2,[1,-1],-20,20),
-  scalar(s.fresnel_scale,.4,0,2),scalar(s.fresnel_offset,.2,0,1),scalar(s.normal_scale?.[0],1,0,8),waterReady?1:0
+  scalar(s.fresnel_scale,.4,0,2),scalar(s.fresnel_offset,.2,0,1),scalar(s.normal_scale?.[0],1,0,8),waterReady?1:0,
+  ...vec(s.cloud_density,[1,.526,1],-20,20),scalar(s.cloud_variance,0,0,1),
+  ...vec(s.cloud_detail,[1,.526,1],-20,20),scalar(s.droplet_radius,80,5,1024),
+  scalar(s.max_y,1605,1,10000),scalar(s.distance_multiplier,.8,0,10),scalar(s.moisture_level,0),scalar(s.ice_level,0),
+  sunReady?1:0,moonReady?1:0,scalar(s.glow?.[0],5,.01,100),scalar(s.glow?.[2],-.48,-4,0)
  ]);
 }
 export const skyWGSL=ENV_WGSL+`
 @group(0) @binding(0) var<uniform> env:Env;
 @group(1) @binding(0) var smp:sampler;
 @group(1) @binding(1) var cloudTex:texture_2d<f32>;
+@group(1) @binding(2) var sunTex:texture_2d<f32>;
+@group(1) @binding(3) var moonTex:texture_2d<f32>;
+fn discUV(ray:vec3f,dir:vec3f,radius:f32)->vec2f{
+ let pole=select(vec3f(0,1,0),vec3f(0,0,1),abs(dir.y)>.98);
+ let right=normalize(cross(dir,pole));let up=normalize(cross(right,dir));
+ return vec2f(.5)+vec2f(dot(ray,right),-dot(ray,up))/(2.0*radius);
+}
+fn discInside(uv:vec2f,ray:vec3f,dir:vec3f)->f32{
+ return select(0.0,1.0,all(uv>=vec2f(0))&&all(uv<=vec2f(1))&&dot(ray,dir)>0);
+}
 struct V{@builtin(position) pos:vec4f,@location(0) ndc:vec2f};
 @vertex fn vs(@builtin(vertex_index) n:u32)->V{
  let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
@@ -78,14 +92,38 @@ struct V{@builtin(position) pos:vec4f,@location(0) ndc:vec2f};
  let ray=normalize(env.forward.xyz+env.right.xyz*i.ndc.x*env.forward.w*.57735+env.up.xyz*i.ndc.y*.57735);
  let el=max(ray.y,0.0);
  let day=clamp(env.sun.w+.12+env.moon.w*.08,.05,1.0);
- let sky=mix(env.horizon.rgb,env.zenith.rgb,pow(el,.43+env.zenith.w))*day;
- let sa=max(dot(ray,env.sun.xyz),0.0);let ma=max(dot(ray,env.moon.xyz),0.0);
- let glow=env.sun.w*(pow(sa,24.0)*.20+pow(sa,450.0/max(env.sunlight.w,.1))*.7);
- let moon=env.moon.w*pow(ma,1600.0/max(env.atmosphere.x,.1));
- let uv=ray.xz/max(el,.15)*env.cloudMotion.z+env.cloudMotion.xy*env.atmosphere.w*.001;
- let noise=textureSample(cloudTex,smp,uv).r;
- let clouds=smoothstep(1.0-env.cloud.w-.1,1.0-env.cloud.w+.1,noise)*env.cloudMotion.w*env.cloud.w*smoothstep(.10,.30,el);
- let col=mix(sky+env.sunlight.rgb*glow+vec3f(.7,.78,1)*moon,env.cloud.rgb*day,clouds);
+ // Bounded optical path approximation; the EEP density controls how much
+ // haze accumulates toward the horizon, not the colour gradient alone.
+ let path=env.optics.x*env.optics.y/max(.035,el+.035);
+ let extinction=max(env.zenith.rgb+vec3f(env.zenith.w),vec3f(.001));
+ let scatter=vec3f(1)-exp(-extinction*env.atmosphere.z*path);
+ let highSky=mix(env.zenith.rgb,env.horizon.rgb,.12);
+ let hazeColor=env.horizon.rgb+vec3f(env.horizon.w*.22);
+ let sky=mix(highSky,hazeColor,clamp(scatter,vec3f(0),vec3f(1)))*day;
+ let sa=clamp(dot(ray,env.sun.xyz),-1.0,1.0);
+ let glow=env.sun.w*clamp(pow(max(.002,(1.0-sa)*env.celestial.z),env.celestial.w)*.035,0.0,1.0);
+ let suv=discUV(ray,env.sun.xyz,max(.002,.012*env.sunlight.w));
+ let muv=discUV(ray,env.moon.xyz,max(.002,.014*env.atmosphere.x));
+ let sunImage=textureSample(sunTex,smp,clamp(suv,vec2f(0),vec2f(1)));
+ let moonImage=textureSample(moonTex,smp,clamp(muv,vec2f(0),vec2f(1)));
+ let sunMask=discInside(suv,ray,env.sun.xyz)*env.sun.w;
+ let moonMask=discInside(muv,ray,env.moon.xyz)*env.moon.w;
+ let sunAlpha=mix(1.0-smoothstep(.43,.5,length(suv-vec2f(.5))),sunImage.a,env.celestial.x)*sunMask;
+ let moonAlpha=mix(1.0-smoothstep(.43,.5,length(muv-vec2f(.5))),moonImage.a,env.celestial.y)*moonMask;
+ var background=sky+env.sunlight.rgb*glow;
+ background=mix(background,mix(env.sunlight.rgb,sunImage.rgb,env.celestial.x),sunAlpha);
+ background=mix(background,mix(vec3f(.7,.78,1),moonImage.rgb,env.celestial.y),moonAlpha);
+ // Dome coordinates have no singularity at the horizon. EEP cloud scale
+ // represents the size of the pattern; the two density vectors offset a
+ // coarse and a fine octave independently.
+ let uv=vec2f(-ray.x,ray.z)*.5/(1.0+el)/max(env.cloudMotion.z,.01);
+ let scroll=env.cloudMotion.xy*env.atmosphere.w*.001;
+ let coarse=textureSample(cloudTex,smp,uv+env.cloudDensity.xy+scroll).r;
+ let detail=textureSample(cloudTex,smp,uv*16.0+env.cloudDetail.xy+scroll).r;
+ let coverage=clamp(env.cloud.w+(coarse-.5)*.8+(detail-.5)*clamp(env.cloudDetail.z,0.0,2.0)*.35-env.cloudDensity.w*.12,0.0,1.0);
+ let clouds=smoothstep(.25,.55,coverage)*clamp(env.cloudDensity.z,0.0,1.0)*env.cloudMotion.w*smoothstep(0.0,.13,el)*select(0.0,1.0,env.cloudMotion.z>.001);
+ let cloudLight=mix(env.cloud.rgb*(.45+day*.55),hazeColor*day,scatter*.6);
+ let col=mix(background,cloudLight,clouds);
  return vec4f(clamp(col,vec3f(0),vec3f(1)),1);
 }`;
 export const waterWGSL=ENV_WGSL+`

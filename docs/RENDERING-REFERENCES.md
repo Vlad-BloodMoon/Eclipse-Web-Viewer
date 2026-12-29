@@ -52,3 +52,8 @@ Only base color linear factors, referenced base texture, glTF UV0 transform and 
 ## Internal milestone: direct lit material pipeline
 
 The new shader uses glTF metallic-roughness GGX/Smith/Schlick direct lighting, normal maps with UV derivatives and world normals, packed metallic (B) / roughness (G) / occlusion (R), emissive sRGB and distinct UNORM data textures. Legacy mapped specular and normal map use independent transforms, normal alpha affects gloss. Missing textures use neutral flags instead of pretending maps are loaded. The old renderer remains for faces without a resolved material. EEP sun and approximate hemispherical ambient are used, not true reflection probes, sky cubemaps, shadows or full environment fidelity. PBR overrides and exact legacy lighting/glow/bump/shiny remain open. See [RadeWeb and Web_3d upstream research](UPSTREAM-RESEARCH.md) for additional references, especially Klaatou's PBR slots and OAR overrides. No imported code or assets from these projects in this milestone.
+
+
+### EEP — Alpha 14
+- [Firestorm LLSettingsSky](https://github.com/FirestormViewer/phoenix-firestorm/blob/master/indra/llinventory/llsettingssky.cpp) : valeurs atmosphériques imbriquées dans legacy_haze, priorité des champs imbriqués ; UUID cloud/sun/moon.
+- [Shaders deferred](https://github.com/FirestormViewer/phoenix-firestorm/tree/master/indra/newview/app_settings/shaders/class1/deferred) : skyF, cloudsV/cloudsF, sunDiscF, moonF ; échelles de nuages, deux couches de bruit et paramètres optiques. Implémentation WGSL indépendante, modèle simplifié, non-identique. Aucun shader tiers copié.

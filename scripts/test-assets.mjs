@@ -21,7 +21,7 @@ console.log('Mesh binary LLSD, zlib, UV, per-face textures and real vertex batch
 const started=[], completed=[], releases=[];
 const loader=new AssetLoader({},kind=>completed.push(kind),()=>{},2);
 loader.ready=true;
-loader.fetch=async(kind,id)=>{started.push(id);await new Promise(r=>releases.push(r));};
+loader.fetch=async(kind,id)=>{started.push(id);await new Promise(r=>releases.push(r));loader.map(kind).set(id,true);};
 const ids=[1,2,3,4].map(n=>n.toString(16).padStart(32,'0'));
 loader.request('texture',ids[0],100);
 loader.request('texture',ids[1],20);
@@ -235,4 +235,22 @@ console.log('Assets beyond former lifetime count, resident eviction, and local b
  assert.equal(relayCompatible({...config,rawTextures:false}),false);
  assert.equal(relayCompatible({gateway:version},true),true);
  console.log('Gateway/client version handshake and HTTPS login guards passed');
+}
+
+
+// A dense scene can contain more than the admission window; no later scene
+// update should be required simply to finish downloading its textures.
+{
+ const dense=new AssetLoader({},()=>{},()=>{},6,true);
+ dense.ready=true;let finished=0;
+ dense.fetch=async(kind,id)=>{dense.map(kind).set(id,true);finished++;};
+ dense.beginFrame();
+ for(let i=1;i<=2070;i++)dense.request('texture',i.toString(16).padStart(32,'0'),i);
+ dense.endFrame();
+ assert.equal(dense.pending.size,2048);
+ await new Promise(r=>setImmediate(r));
+ assert.equal(finished,2070);
+ assert.equal(dense.pending.size,0);
+ dense.stop();
+ console.log('Dense demand beyond 2048 drains without new geometry or raised concurrency');
 }

@@ -54,7 +54,7 @@ mv "$gateway" "$gwstage/old"; swapped_gateway=1
 mv "$gwstage/new" "$gateway"
 systemctl start "$unit"
 systemctl is-active --quiet "$unit"
-curl --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 --max-time 10 --resolve bloodmoonpack.com:443:127.0.0.1 'https://bloodmoonpack.com/eclipse/api/config' | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["publicRelay"] and j["rawTextures"] and j["assetConcurrency"]==6 and j["gateway"]=="world-alpha-13"; print("Eclipse HTTPS relay config OK (6 transfers)")'
+curl --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 --max-time 10 --resolve bloodmoonpack.com:443:127.0.0.1 'https://bloodmoonpack.com/eclipse/api/config' | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["publicRelay"] and j["rawTextures"] and j["assetConcurrency"]==6 and j["gateway"]=="world-alpha-14"; print("Eclipse HTTPS relay config OK (6 transfers)")'
 curl --fail --silent --show-error --max-time 10 --resolve bloodmoonpack.com:443:127.0.0.1 'https://bloodmoonpack.com/eclipse/' -o /dev/null
 echo "Pilot updated: https://bloodmoonpack.com/eclipse/"
 echo "Previous code backed up (root only): $backup"

@@ -35,9 +35,9 @@ def vec(obj,key,n=3):
 SKY_VECTORS={'horizon':('blue_horizon',3),'density':('blue_density',3),'ambient':('ambient',3),
     'sunlight':('sunlight_color',3),'sun_rotation':('sun_rotation',4),'moon_rotation':('moon_rotation',4),
     'cloud_color':('cloud_color',3),'cloud_density':('cloud_pos_density1',3),
-    'cloud_detail':('cloud_pos_density2',3),'cloud_scroll':('cloud_scroll_rate',2)}
+    'cloud_detail':('cloud_pos_density2',3),'cloud_scroll':('cloud_scroll_rate',2),'glow':('glow',3)}
 SKY_SCALARS=('cloud_scale','cloud_shadow','cloud_variance','haze_horizon','haze_density',
-    'density_multiplier','gamma','sun_scale','moon_scale','moon_brightness','star_brightness')
+    'density_multiplier','distance_multiplier','max_y','gamma','sun_scale','moon_scale','moon_brightness','star_brightness','moisture_level','ice_level','droplet_radius')
 WATER_VECTORS={'water':('water_fog_color',3),'normal_scale':('normal_scale',3),
     'wave1':('wave1_direction',2),'wave2':('wave2_direction',2)}
 WATER_SCALARS=('water_fog_density','fresnel_scale','fresnel_offset','scale_above','scale_below')
@@ -53,6 +53,12 @@ def asset_id(v):
 
 def clean_frame(frame,kind):
     result={}
+    if kind=='sky' and isinstance(frame.get('legacy_haze'),dict):
+        # EEP stores legacy atmospheric fields in this nested map. As in
+        # viewers, a present nested setting takes precedence over flat values.
+        frame=dict(frame)
+        for key in ('blue_horizon','blue_density','haze_horizon','haze_density','density_multiplier','distance_multiplier'):
+            if key in frame['legacy_haze']: frame[key]=frame['legacy_haze'][key]
     if kind=='water':
         frame=dict(frame)
         for key,alias in {'water_fog_color':'waterFogColor','water_fog_density':'waterFogDensity',
@@ -124,4 +130,5 @@ def environment_snapshot(data,now=None):
         x,y,z,w=rot
         result['sun']=[2*(x*x+w*w)-1,2*(x*z-y*w),-2*(x*y+z*w)]
     return result
+
 

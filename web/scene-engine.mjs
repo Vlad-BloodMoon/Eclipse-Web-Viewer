@@ -22,9 +22,10 @@ export class SceneEngine {
       else{next.set(batch.id,verts.slice());transfer.push(verts.buffer);}
    }
    this.previous=next;
-   return {type:'scene',result,items,requests:[...requests.values()],received:this.objects.items.size,buildMs:Math.round(performance.now()-start),transfer};
+   return {type:'scene',result,items,requests:[...requests.values()].sort((a,b)=>a.priority-b.priority),received:this.objects.items.size,buildMs:Math.round(performance.now()-start),transfer};
  }
 }
+
 
 
 

@@ -32,6 +32,13 @@ class EnvironmentTests(unittest.TestCase):
     def test_legacy(self):
         out=environment_snapshot(llsd([{},[],{'sky':{'sun_angle':0,'east_angle':0,'ambient':[.2,.3,.4]}},{'waterFogColor':[.1,.2,.3],'wave1Dir':[1,2]}]))
         self.assertEqual(out['wave1'],[1,2]);self.assertEqual(out['sun'],[1,0,0])
+    def test_nested_eep_haze(self):
+        uid='12345678-1234-1234-1234-123456789abc'
+        sky={'type':'sky','blue_horizon':[1,1,1],'legacy_haze':{'blue_horizon':[.2,.3,.4],'blue_density':[.1,.2,.6],'haze_density':.7,'density_multiplier':.0001,'distance_multiplier':.8,'private':'not copied'},'cloud_pos_density1':[1,.5,.9],'cloud_pos_density2':[.3,.7,.2],'max_y':1605,'sun_id':uid,'moon_id':uid,'glow':[5,.001,-.48]}
+        out=environment_snapshot(llsd({'environment':{'day_cycle':{'frames':{'s':sky},'tracks':[[],[{'key_keyframe':0,'key_name':'s'}]]}}}))
+        self.assertEqual(out['horizon'],[.2,.3,.4]);self.assertEqual(out['density'],[.1,.2,.6]);self.assertEqual(out['haze_density'],.7);self.assertEqual(out['distance_multiplier'],.8)
+        self.assertEqual(out['cloud_density'],[1,.5,.9]);self.assertEqual(out['sun_id'],uid.replace('-',''));self.assertNotIn('private',out)
     def test_empty_invalid(self):
         self.assertIsNone(environment_snapshot(llsd({'environment':{'day_cycle':{'frames':{},'tracks':[]}}})))
         with self.assertRaises(ValueError):environment_snapshot(b'<!DOCTYPE llsd><llsd/>')
+

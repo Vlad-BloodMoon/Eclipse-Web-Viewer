@@ -231,7 +231,8 @@ class Tests(unittest.TestCase):
                 while time.monotonic()<deadline and not server.session.assets.ready: time.sleep(.05)
                 self.assertTrue(server.session.assets.ready)
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':64},token=token)[0],200)
-                self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1000},token=token)[0],400)
+                self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1024},token=token)[0],200)
+                self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1025},token=token)[0],400)
                 self.assertEqual(Image.open(io.BytesIO(asset('texture'))).convert('RGBA').getpixel((0,0)),(220,190,130,255))
                 self.assertEqual(asset('mesh'),b'mesh fixture');self.assertEqual(server.session.assets.metrics()['downloads'],2)
                 next_assets=Assets(config,caporigin+'/seed',agent);next_assets.negotiate()
@@ -265,5 +266,6 @@ class Tests(unittest.TestCase):
                 thread.join(timeout=1);sim.close();login.shutdown();login.server_close();caps.shutdown();caps.server_close()
 
 if __name__=='__main__': unittest.main()
+
 
 

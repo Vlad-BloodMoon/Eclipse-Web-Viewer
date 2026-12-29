@@ -160,16 +160,16 @@ async function start() {
   const envUniform=device.createBuffer({size:ENV_BYTES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const envLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
   const envBinding=device.createBindGroup({layout:envLayout,entries:[{binding:0,resource:{buffer:envUniform}}]});
-  const envTextureLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},{binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}}]});
+  const envTextureLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},{binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}},{binding:2,visibility:GPUShaderStage.FRAGMENT,texture:{}},{binding:3,visibility:GPUShaderStage.FRAGMENT,texture:{}}]});
   const skyShader=device.createShaderModule({code:skyWGSL});
   const skyPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[envLayout,envTextureLayout]}),vertex:{module:skyShader,entryPoint:'vs'},fragment:{module:skyShader,entryPoint:'fs',targets:[{format}]},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'always'}});
   const waterShader=device.createShaderModule({code:waterWGSL});
   const waterPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[cameraLayout,envLayout,envTextureLayout]}),vertex:{module:waterShader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'}]}]},fragment:{module:waterShader,entryPoint:'fs',targets:[{format,blend:{color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}}}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}});
-  function environmentBind(slot,view){
-    view=view??whiteView;
-    const old=environmentBinds.get(slot);if(old?.view===view)return old.bind;
-    const bind=device.createBindGroup({layout:envTextureLayout,entries:[{binding:0,resource:sampler},{binding:1,resource:view}]});
-    environmentBinds.set(slot,{view,bind});return bind;
+  function environmentBind(slot,view,sunView,moonView){
+    view=view??whiteView;sunView=sunView??whiteView;moonView=moonView??whiteView;
+    const old=environmentBinds.get(slot);if(old?.view===view&&old.sunView===sunView&&old.moonView===moonView)return old.bind;
+    const bind=device.createBindGroup({layout:envTextureLayout,entries:[{binding:0,resource:sampler},{binding:1,resource:view},{binding:2,resource:sunView},{binding:3,resource:moonView}]});
+    environmentBinds.set(slot,{view,sunView,moonView,bind});return bind;
   }
 
   // Per-face asset textures. White fallback until the actual texture arrives.
@@ -295,14 +295,15 @@ async function start() {
     const seconds=(performance.now()-environmentStart)/1000;
     const settings=sampleEnvironment(environment,seconds,liveHome?liveHome.target[1]-1:target[1]);
     const cloudView=textures.get('data:'+settings.cloud_id)?.view,normalView=textures.get('data:'+settings.normal_map)?.view;
-    device.queue.writeBuffer(envUniform,0,packEnvironment(settings,[-cp*sy,-sp,-cp*cy,width/height,cy,0,-sy,0,-sp*sy,cp,-sp*cy,0,...eye,0],seconds,!!cloudView,!!normalView));
+    const sunView=textures.get(settings.sun_id)?.view,moonView=textures.get(settings.moon_id)?.view;
+    device.queue.writeBuffer(envUniform,0,packEnvironment(settings,[-cp*sy,-sp,-cp*cy,width/height,cy,0,-sy,0,-sp*sy,cp,-sp*cy,0,...eye,0],seconds,!!cloudView,!!normalView,!!sunView,!!moonView));
     const encoder=device.createCommandEncoder();
     const colorView=context.getCurrentTexture().createView();
     const pass=encoder.beginRenderPass({
       colorAttachments:[{view:colorView,clearValue:{r:0.075,g:0.105,b:0.16,a:1},loadOp:'clear',storeOp:'store'}],
       depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}
     });
-    pass.setPipeline(skyPipeline);pass.setBindGroup(0,envBinding);pass.setBindGroup(1,environmentBind("cloud",cloudView));pass.draw(3);
+    pass.setPipeline(skyPipeline);pass.setBindGroup(0,envBinding);pass.setBindGroup(1,environmentBind("cloud",cloudView,sunView,moonView));pass.draw(3);
     pass.setPipeline(pipeline);pass.setBindGroup(0,binding);
     if(buffer&&count){const land=landBind();if(land){pass.setPipeline(landPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,land);pass.setBindGroup(2,envBinding);}pass.setVertexBuffer(0,buffer);pass.draw(count);}
     if(batches.length)drawBatches(pass,batches);

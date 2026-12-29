@@ -111,11 +111,11 @@ async function testEnvironment(device,camera,read){
  device.queue.writeBuffer(vb,0,new Float32Array([-1,-1,.5,3,-1,.5,-1,3,.5]));
  const bind=(p,i,entries)=>device.createBindGroup({layout:p.getBindGroupLayout(i),entries});
  const envBind=p=>bind(p,p===sp?0:1,[{binding:0,resource:{buffer:env}}]);
- const texBind=p=>bind(p,p===sp?1:2,[{binding:0,resource:sampler},{binding:1,resource:tex.createView()}]);
+ const texBind=p=>bind(p,p===sp?1:2,[{binding:0,resource:sampler},{binding:1,resource:tex.createView()},...(p===sp?[{binding:2,resource:tex.createView()},{binding:3,resource:tex.createView()}]:[])]);
  const sb=envBind(sp),wb=envBind(wp),st=texBind(sp),wt=texBind(wp),cam=bind(wp,0,[{binding:0,resource:{buffer:camera}}]);
  const view=[0,1,0,1,1,0,0,0,0,0,1,0,0,3,3,0];
- async function draw(s,p=sp,ready=false){
-  device.queue.writeBuffer(env,0,packEnvironment(s,view,10,ready,ready));device.queue.writeTexture({texture:tex},new Uint8Array([255,128,255,255]),{bytesPerRow:4},[1,1]);
+ async function draw(s,p=sp,ready=false,celestial=false){
+  device.queue.writeBuffer(env,0,packEnvironment(s,view,10,ready,ready,celestial,celestial));device.queue.writeTexture({texture:tex},new Uint8Array([255,128,255,255]),{bytesPerRow:4},[1,1]);
   const enc=device.createCommandEncoder(),pass=enc.beginRenderPass({colorAttachments:[{view:out.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:0}}]});
   pass.setPipeline(p);if(p===sp){pass.setBindGroup(0,sb);pass.setBindGroup(1,st);}else{pass.setBindGroup(0,cam);pass.setBindGroup(1,wb);pass.setBindGroup(2,wt);pass.setVertexBuffer(0,vb);}pass.draw(3);pass.end();
   enc.copyTextureToBuffer({texture:out},{buffer:read,bytesPerRow:256},[1,1]);device.queue.submit([enc.finish()]);await read.mapAsync(GPUMapMode.READ);const a=Array.from(new Uint8Array(read.getMappedRange()).slice(0,4));read.unmap();return a;
@@ -126,13 +126,17 @@ async function testEnvironment(device,camera,read){
  if(!(bright[2]>night[2]+30))throw Error('sky cycle brightness '+JSON.stringify([bright,night]));
  const cloud=await draw(day,sp,true);
  if(!(cloud[0]>bright[0]+30))throw Error('cloud texture '+JSON.stringify([bright,cloud]));
+ const direct={...day,sun:[0,1,0],cloud_shadow:0,sunlight:[1,1,1]};
+ const disc=await draw(direct),customDisc=await draw(direct,sp,false,true);
+ if(!(customDisc[1]+40<disc[1]))throw Error('custom sun texture '+JSON.stringify([disc,customDisc]));
  const blue=await draw({...day,water:[0,.2,.9],fresnel_scale:0,fresnel_offset:0},wp);
  const red=await draw({...day,water:[.9,.2,0],fresnel_scale:0,fresnel_offset:0},wp);
  if(!(blue[2]>blue[0]+60&&red[0]>red[2]+60))throw Error('water fog tint '+JSON.stringify([blue,red]));
- const error=await device.popErrorScope();if(error)throw Error(error.message);return 3;
+ const error=await device.popErrorScope();if(error)throw Error(error.message);return 4;
 }
 let result;try{result={ok:true,message:await test()};}catch(e){result={ok:false,message:String(e.stack??e)};}
 document.querySelector('#result').textContent=JSON.stringify(result);
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>
+
 

@@ -8,7 +8,7 @@ from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,RA
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-13'
+VERSION='world-alpha-14'
 
 class GatewayError(Exception): pass
 
@@ -355,7 +355,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not 0<n<=1024 or self.headers.get_content_type()!='application/json': raise ValueError()
                 data=json.loads(self.rfile.read(n)); eye=data['eye']; at=data['at']; far=data['far']
                 if not all(isinstance(v,list) and len(v)==3 and all(type(x) in (float,int) and math.isfinite(x) and abs(x)<10000 for x in v) for v in (eye,at)): raise ValueError()
-                if type(far) not in (int,float) or not math.isfinite(far) or not 32<=far<=256: raise ValueError()
+                if type(far) not in (int,float) or not math.isfinite(far) or not 32<=far<=1024: raise ValueError()
                 length=math.hypot(*at)
                 if not .9<=length<=1.1: raise ValueError()
                 at=tuple(x/length for x in at)

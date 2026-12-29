@@ -13,4 +13,10 @@ assert.deepEqual(sampleEnvironment(env,0,3500).ambient,[.2,.2,.2]);
 assert.deepEqual(environmentAssets(env,0,0),[{kind:'data',id:'a'},{kind:'data',id:'w'}]);
 assert.equal(packEnvironment({},Array(16).fill(0)).byteLength,ENV_BYTES);
 assert.ok(packEnvironment({},Array(16).fill(0)).every(Number.isFinite));
-console.log('10 environment cycle and packing assertions passed');
+const custom={cloud_id:'c',normal_map:'w',sun_id:'s',moon_id:'m',cloud_density:[.1,.2,.8],cloud_detail:[.3,.4,.5],max_y:2000,distance_multiplier:.9};
+assert.deepEqual(environmentAssets(custom,0,0),[{kind:'data',id:'c'},{kind:'data',id:'w'},{kind:'texture',id:'s'},{kind:'texture',id:'m'}]);
+const packed=packEnvironment(custom,Array(16).fill(0),0,true,true,true,true);
+assert.equal(packed[72],2000);assert.equal(packed[76],1);assert.equal(packed[77],1);
+assert.ok(Math.abs(packed[66]-.8)<1e-6);
+console.log('Environment cycle, EEP optics and actual celestial texture packing passed');
+
