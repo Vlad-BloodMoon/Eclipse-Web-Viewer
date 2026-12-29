@@ -1,0 +1,32 @@
+"""Run actual object shader in a local headless browser, no grid/credentials."""
+import http.server, json, os, pathlib, shutil, subprocess, tempfile, threading, functools
+root=pathlib.Path(__file__).resolve().parents[1]
+browser=os.environ.get('CHROME_BIN') or next((p for exe in ('google-chrome','chromium','chromium-browser') if (p:=shutil.which(exe))),None)
+if not browser: raise SystemExit('WebGPU fixture NOT RUN: Chromium not installed')
+done=threading.Event()
+result={}
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_POST(self):
+        if self.path!='/fixture-result': self.send_error(404);return
+        n=int(self.headers.get('Content-Length','0'))
+        if not 0<n<=8192: self.send_error(400);return
+        result.update(json.loads(self.rfile.read(n)))
+        self.send_response(204);self.end_headers();done.set()
+    def log_message(self,*args): pass
+with http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(root))) as server, tempfile.TemporaryDirectory() as profile, tempfile.TemporaryFile() as logs:
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    url=f'http://127.0.0.1:{server.server_port}/scripts/test-webgpu-materials.html'
+    proc=subprocess.Popen([browser,'--headless=new','--no-sandbox','--disable-dev-shm-usage','--enable-unsafe-webgpu','--use-angle=swiftshader','--enable-features=Vulkan','--disable-vulkan-surface',f'--user-data-dir={profile}',url],stdout=logs,stderr=logs)
+    try:
+        for _ in range(90):
+            if done.wait(1) or proc.poll() is not None: break
+        if not result:
+            logs.seek(0); print(logs.read()[-6000:].decode(errors='replace'))
+            raise SystemExit('WebGPU fixture NOT RUN: browser exited or no result in 90s')
+        print(result.get('message'))
+        if result.get('ok') is not True: raise SystemExit(1)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try: proc.wait(timeout=5)
+            except subprocess.TimeoutExpired: proc.kill();proc.wait()

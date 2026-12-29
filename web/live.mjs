@@ -144,7 +144,7 @@ export async function activateLive(core, callbacks) {
       session=result;name=data.first+' '+data.last;pos=null;ownPosition=null;arrived=false;serial=0;lastFlags=flags=0;keys.clear();
       if(!core.live_terrain_begin(result.width,result.height))throw Error('Unsupported region size.');
       startSceneWorker(result);objectDirty=true;lastObjects=0;chatLog.replaceChildren();drawn=false;dirty=false;lastBuild=0;region='Waiting for simulator';
-      loader?.stop();terrainInfo=null;lastView=null;buildMs=0;capsState='Waiting for CAPS';loader=new AssetLoader(auth(),(kind,id)=>{if(kind==='mesh'){const mesh=loader.meshes.get(id);const transfers=[];if(mesh)for(const level of [mesh,...(mesh.alternatives??[])])for(const f of level.faces){if(f)transfers.push(f.positions.buffer,f.uv.buffer,f.indices.buffer);if(f.normals)transfers.push(f.normals.buffer);}worker?.postMessage({type:'mesh',id,mesh},transfers);}else if(kind==='sculpt'){const sculpt=loader.sculpts.get(id);worker?.postMessage({type:'sculpt',id,sculpt},sculpt?[sculpt.pixels.buffer]:[]);}},callbacks.setTexture,config.assetConcurrency);
+      loader?.stop();terrainInfo=null;lastView=null;buildMs=0;capsState='Waiting for CAPS';loader=new AssetLoader(auth(),(kind,id)=>{if(kind==='mesh'){const mesh=loader.meshes.get(id);const transfers=[];if(mesh)for(const level of [mesh,...(mesh.alternatives??[])])for(const f of level.faces){if(f)transfers.push(f.positions.buffer,f.uv.buffer,f.indices.buffer);if(f.normals)transfers.push(f.normals.buffer);}worker?.postMessage({type:'mesh',id,mesh},transfers);}else if(kind==='sculpt'){const sculpt=loader.sculpts.get(id);worker?.postMessage({type:'sculpt',id,sculpt},sculpt?[sculpt.pixels.buffer]:[]);}else if(kind==='legacy'||kind==='pbr'){worker?.postMessage({type:'material',kind,id,material:loader.map(kind).get(id)});}},callbacks.setTexture,config.assetConcurrency);
       callbacks.clearScene();
       connection.textContent='Connecting';progress.textContent='0% of terrain samples';logout.disabled=false;
       status.textContent='Grid accepted login. Waiting for simulator packets.';
@@ -162,6 +162,7 @@ export async function activateLive(core, callbacks) {
     if(session)fetch('./api/logout',{method:'POST',headers:auth(),keepalive:true}).catch(()=>{});
   });
 }
+
 
 
 

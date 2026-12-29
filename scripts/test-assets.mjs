@@ -3,7 +3,7 @@ import {deflateSync} from 'node:zlib';
 import {decodeMesh,AssetLoader} from '../web/assets.mjs';
 import {buildTexturedObjects,textureFaces,ObjectStore} from '../web/objects.mjs';
 const bytes=(s)=>Buffer.from(s),int=n=>{const b=Buffer.alloc(4);b.writeInt32BE(n);return b;},real=n=>{const b=Buffer.alloc(8);b.writeDoubleBE(n);return b;},cat=(...a)=>Buffer.concat(a);
-function llsd(v){if(Buffer.isBuffer(v))return cat(bytes('b'),int(v.length),v);if(Array.isArray(v))return cat(bytes('['),int(v.length),...v.map(llsd),bytes(']'));if(typeof v==='number')return Number.isInteger(v)?cat(bytes('i'),int(v)):cat(bytes('r'),real(v));if(typeof v==='object')return cat(bytes('{'),int(Object.keys(v).length),...Object.entries(v).flatMap(([k,x])=>[bytes('k'),int(k.length),bytes(k),llsd(x)]),bytes('}'));throw Error('fixture type');}
+function llsd(v){if(Buffer.isBuffer(v))return cat(bytes('b'),int(v.length),v);if(Array.isArray(v))return cat(bytes('['),int(v.length),...v.map(llsd),bytes(']'));if(typeof v==='string')return cat(bytes('s'),int(Buffer.byteLength(v)),bytes(v));if(typeof v==='boolean')return bytes(v?'1':'0');if(typeof v==='number')return Number.isInteger(v)?cat(bytes('i'),int(v)):cat(bytes('r'),real(v));if(typeof v==='object')return cat(bytes('{'),int(Object.keys(v).length),...Object.entries(v).flatMap(([k,x])=>[bytes('k'),int(k.length),bytes(k),llsd(x)]),bytes('}'));throw Error('fixture type');}
 const u16=(...values)=>{const b=Buffer.alloc(values.length*2);values.forEach((v,i)=>b.writeUInt16LE(v,i*2));return b;};
 const a=deflateSync(llsd([{Position:u16(0,0,0,65535,0,0,0,65535,0),TexCoord0:u16(0,0,65535,0,0,65535),TriangleList:u16(0,1,2),Normal:u16(32768,32768,65535,32768,32768,65535,32768,32768,65535),PositionDomain:{Min:[-.5,-.5,-.5],Max:[.5,.5,.5]}}]));
 const raw=cat(bytes('<?llsd/binary?>\n'),llsd({high_lod:{offset:0,size:a.length}}),a);
@@ -140,4 +140,35 @@ console.log('Mesh LOD fallback, budget priority, complete-object budget and holl
  assert.deepEqual(planarUV([.25,0,.25],[0,1,0],[2,1,4]),[-.5,2.5]);
  assert.deepEqual(planarUV([.25,.25,0],[0,0,1],[2,4,1]),[1.5,2.5]);
  console.log('LLFace planar texture projection: positive X/Y/Z normals and nonuniform object scale passed');
+}
+
+
+{
+ const {decodeLegacyMaterial,decodePbrMaterial}=await import('../web/assets.mjs');
+ const {alphaPolicy,pbrUV,textureHasBlend}=await import('../web/materials.mjs');
+ const id=Buffer.alloc(16,0xab),other=Buffer.alloc(16,0xcd),normal=Buffer.alloc(16,7),zero=Buffer.alloc(16);
+ const material={NormMap:normal,SpecMap:zero,NormRepeatX:20000,NormRotation:5000,DiffuseAlphaMode:2,AlphaMaskCutoff:128,SpecColor:[255,128,0,255]};
+ const packed=deflateSync(llsd([{ID:id,Material:material}]));
+ const legacy=await decodeLegacyMaterial(packed,id.toString('hex'));
+ assert.deepEqual(legacy.normal.scale,[2,1]);assert.equal(legacy.normal.rotation,.5);assert.equal(legacy.normal.id,normal.toString('hex'));assert.equal(legacy.specular.id,'');
+ assert.deepEqual(alphaPolicy(legacy),{mode:3,cutoff:128/255});
+ await assert.rejects(decodeLegacyMaterial(packed,other.toString('hex')));
+ await assert.rejects(decodeLegacyMaterial(deflateSync(Buffer.alloc(300000)),id.toString('hex')),/too large/);
+ const textureId=texture.toString('hex');
+ const gltf={asset:{version:'2.0'},materials:[{pbrMetallicRoughness:{baseColorFactor:[.6,.4,.2,.3],baseColorTexture:{index:0,extensions:{KHR_texture_transform:{offset:[.1,.2],scale:[2,3],rotation:0}}},metallicFactor:.7,roughnessFactor:.4},normalTexture:{index:1},alphaMode:'MASK',alphaCutoff:.4,doubleSided:true}],textures:[{source:0},{source:1}],images:[{uri:textureId},{uri:normal.toString('hex')}]};
+ const envelope=g=>cat(bytes('<?llsd/binary?>\n'),llsd({version:'1.1',type:'GLTF 2.0',data:JSON.stringify(g)}));
+ const pbr=decodePbrMaterial(envelope(gltf));assert.equal(pbr.base.id,textureId);assert.equal(pbr.normal.id,normal.toString('hex'));assert.equal(pbr.metallic,.7);assert.equal(pbr.doubleSided,true);
+ assert.deepEqual(alphaPolicy(pbr),{mode:6,cutoff:.4});assert.deepEqual(pbrUV(.5,.75,pbr.base),[1.1,.95]);assert.equal(textureHasBlend(6),false);assert.equal(textureHasBlend(7),true);
+ assert.throws(()=>decodePbrMaterial(envelope({...gltf,images:[{uri:'https://example.invalid/texture'}]})),/UUID/);
+ const scene=new ObjectStore(),sample=store.items.get(10);
+ const idHex=id.toString('hex'),otherHex=other.toString('hex');
+ scene.items.set(10,{...sample,faces:[{...sample.faces[0],materialId:idHex}],renderMaterials:{0:otherHex}});
+ const pending=[],initial=buildTexturedObjects(scene,256,256,{meshes:new Map([['abc',decoded]]),request:(...args)=>pending.push(args)});
+ assert(pending.some(r=>r[0]==='pbr'&&r[1]===otherHex));assert(!pending.some(r=>r[0]==='legacy'));assert.equal(initial.pbrMaterialReady,0);
+ const ready=buildTexturedObjects(scene,256,256,{meshes:new Map([['abc',decoded]]),pbr:new Map([[otherHex,pbr]])});
+ assert.equal(ready.pbrMaterialReady,1);assert.equal(ready.batches[0].textureId,textureId);assert.equal(ready.batches[0].alphaMode,6);assert.equal(ready.batches[0].alphaCutoff,.4);assert(Math.abs(ready.batches[0].vertices[6]-.3)<1e-6);
+ scene.items.get(10).renderMaterials={};
+ const classic=buildTexturedObjects(scene,256,256,{meshes:new Map([['abc',decoded]]),legacy:new Map([[idHex,legacy]])});
+ assert.equal(classic.legacyMaterialReady,1);assert.equal(classic.batches[0].alphaMode,3);
+ console.log('Legacy RenderMaterials and glTF envelope: bounded decoding, UUID matching, transforms, alpha policy and face routing passed');
 }

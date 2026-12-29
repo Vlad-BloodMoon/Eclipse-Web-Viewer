@@ -19,7 +19,7 @@ class LLSD {
   }
  }
 }
-async function inflate(bytes){const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));const reader=stream.getReader();let size=0;const chunks=[];try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>MAX)throw Error('Mesh LOD too large');chunks.push(value);}const out=new Uint8Array(size);let offset=0;for(const c of chunks){out.set(c,offset);offset+=c.length;}return out;}finally{await reader.cancel().catch(()=>{});}}
+async function inflate(bytes,limit=MAX){const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));const reader=stream.getReader();let size=0;const chunks=[];try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>limit)throw Error('Compressed asset too large');chunks.push(value);}const out=new Uint8Array(size);let offset=0;for(const c of chunks){out.set(c,offset);offset+=c.length;}return out;}finally{await reader.cancel().catch(()=>{});}}
 function unpack(data,n,domain,defaults){
  if(!(data instanceof Uint8Array)||data.length%(n*2))throw Error('Invalid mesh component stream');
  const lo=domain?.Min??defaults[0],hi=domain?.Max??defaults[1];
@@ -56,11 +56,56 @@ export async function decodeMesh(bytes){
  return {...levels[0],alternatives:levels.slice(1),rigged:!!header.skin?.size};
 }
 
+// Read-only legacy RenderMaterials, and the LLSD binary GLTF 2.0
+// envelope written by Firestorm's LLMaterialEditor. No external image URLs.
+const MATERIAL_LIMIT=256*1024;
+const matUuid=v=>{
+ const id=v instanceof Uint8Array&&v.length===16?[...v].map(x=>x.toString(16).padStart(2,'0')).join(''):typeof v==='string'?v.replace(/-/g,'').toLowerCase():'';
+ if(!/^[a-f0-9]{32}$/.test(id))throw Error('Invalid material texture UUID');
+ return /^0+$/.test(id)?'':id;
+};
+const finite=(v,fallback,lo=0,hi=1)=>v===undefined?fallback:typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi?v:(()=>{throw Error('Invalid material factor');})();
+function vector(v,len,fallback,lo=0,hi=1){
+ if(v===undefined)return fallback.slice();
+ if(!Array.isArray(v)||v.length!==len)throw Error('Invalid material vector');
+ return v.map(x=>finite(x,0,lo,hi));
+}
+function readMaterialLLSD(bytes){if(bytes.length>MATERIAL_LIMIT)throw Error('Material too large');const r=new LLSD(bytes),value=r.value();if(r.i!==bytes.length)throw Error('Trailing material data');return value;}
+export async function decodeLegacyMaterial(bytes,id){
+ if(bytes.length>MATERIAL_LIMIT)throw Error('Compressed material too large');
+ const values=readMaterialLLSD(await inflate(bytes,MATERIAL_LIMIT));
+ if(!Array.isArray(values)||values.length!==1||matUuid(values[0]?.ID)!==id)throw Error('Material unavailable or response UUID mismatch');
+ const m=values[0].Material;if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid legacy material');
+ const mode=finite(m.DiffuseAlphaMode,1,0,3);if(!Number.isInteger(mode))throw Error('Invalid alpha mode');
+ const map=prefix=>({id:matUuid(m[prefix+'Map']),offset:[finite(m[prefix+'OffsetX'],0,-1000000,1000000)/10000,finite(m[prefix+'OffsetY'],0,-1000000,1000000)/10000],scale:[finite(m[prefix+'RepeatX'],10000,-1000000,1000000)/10000,finite(m[prefix+'RepeatY'],10000,-1000000,1000000)/10000],rotation:finite(m[prefix+'Rotation'],0,-1000000,1000000)/10000});
+ return {kind:'legacy',mode,cutoff:finite(m.AlphaMaskCutoff,0,0,255)/255,normal:map('Norm'),specular:map('Spec'),specularColor:vector(m.SpecColor,4,[255,255,255,255],0,255).map(x=>x/255),specularExponent:finite(m.SpecExp,51,0,255)/255,environment:finite(m.EnvIntensity,0,0,255)/255};
+}
+export function decodePbrMaterial(bytes){
+ const e=readMaterialLLSD(bytes);
+ if(!e||!['1.0','1.1'].includes(e.version)||e.type!=='GLTF 2.0'||typeof e.data!=='string')throw Error('Invalid glTF material envelope');
+ const g=JSON.parse(e.data),m=g.materials?.[0];
+ if(g.asset?.version!=='2.0'||!Array.isArray(g.materials)||g.materials.length!==1||!m||typeof m!=='object')throw Error('Invalid glTF material');
+ const p=m.pbrMetallicRoughness??{};
+ function map(info){
+  if(info===undefined)return null;
+  if(!info||!Number.isInteger(info.index)||info.index<0||!Array.isArray(g.textures)||!Array.isArray(g.images))throw Error('Invalid glTF texture reference');
+  const i=g.textures[info.index]?.source;
+  if(!Number.isInteger(i)||i<0)throw Error('Invalid glTF image index');
+  const id=matUuid(g.images[i]?.uri),t=info.extensions?.KHR_texture_transform??{};
+  if((t.texCoord??info.texCoord??0)!==0)throw Error('Unsupported glTF UV channel');
+  return {id,offset:vector(t.offset,2,[0,0],-10000,10000),scale:vector(t.scale,2,[1,1],-10000,10000),rotation:finite(t.rotation,0,-10000,10000)};
+ }
+ const mode=m.alphaMode??'OPAQUE';if(!['OPAQUE','MASK','BLEND'].includes(mode))throw Error('Invalid glTF alpha mode');
+ return {kind:'pbr',mode,cutoff:finite(m.alphaCutoff,.5),baseColor:vector(p.baseColorFactor,4,[1,1,1,1]),base:map(p.baseColorTexture),metallic:finite(p.metallicFactor,1),roughness:finite(p.roughnessFactor,1),metallicRoughness:map(p.metallicRoughnessTexture),normal:map(m.normalTexture),normalScale:finite(m.normalTexture?.scale,1,-100,100),occlusion:map(m.occlusionTexture),occlusionStrength:finite(m.occlusionTexture?.strength,1),emissive:map(m.emissiveTexture),emissiveFactor:vector(m.emissiveFactor,3,[0,0,0]),doubleSided:m.doubleSided===true};
+}
+
 export class AssetLoader {
- constructor(auth,onChange,onTexture,concurrency=4){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();}
+ constructor(auth,onChange,onTexture,concurrency=4){this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();}
+ map(kind){return kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:kind==='legacy'?this.legacy:kind==='pbr'?this.pbr:this.textures;}
  request(kind,id,priority=0){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
-   const map=kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:this.textures,key=kind+id;
+   if(!['mesh','sculpt','legacy','pbr','texture'].includes(kind))return;
+   const map=this.map(kind),key=kind+id;
    this.desired.set(key,{kind,id,priority});if(this.retrying.has(key))return;
    if(map.has(id))return;
    const queued=this.queue.get(key);
@@ -82,7 +127,7 @@ export class AssetLoader {
      this.fetch(kind,id).catch(error=>{if(!this.closed){
        if(error.busy){this.busyCount++;this.pauseUntil=Math.max(this.pauseUntil,performance.now()+1200);const want=this.desired.get(key);if(want)this.queue.set(key,{...want,key,frame:this.frame});}
        else if(error.retryable&&!this.retried.has(key)){this.retried.add(key);this.retrying.set(key,setTimeout(()=>{this.retrying.delete(key);const want=this.desired.get(key);if(want&&!this.closed)this.request(want.kind,want.id,want.priority);},5000));}
-       else{(kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:this.textures).set(id,null);this.failures++;const reason=kind+' '+(error.status?'HTTP '+error.status:error.message?.includes('budget')?'local budget':'decode/transport');this.failureTypes.set(reason,(this.failureTypes.get(reason)??0)+1);}
+       else{this.map(kind).set(id,null);this.failures++;const reason=kind+' '+(error.status?'HTTP '+error.status:error.message?.includes('budget')?'local budget':'decode/transport');this.failureTypes.set(reason,(this.failureTypes.get(reason)??0)+1);}
      }}).finally(()=>{
        this.active--;this.inflight.delete(key);if(!this.queue.has(key))this.pending.delete(key);
        if(!this.closed){if(!this.retrying.has(key)&&!this.queue.has(key))this.onChange(kind,id);this.schedule();}
@@ -94,7 +139,11 @@ export class AssetLoader {
    try{response=await fetch('./api/asset/'+kind+'/'+id,{headers:this.auth,cache:'no-store',signal:AbortSignal.any([this.abort.signal,AbortSignal.timeout(90000)])});}
    catch(error){const failure=Error(String(error.message??error));failure.retryable=true;throw failure;}
    if(!response.ok){const error=Error('Asset fetch failed: '+response.status);error.status=response.status;error.busy=response.status===503;error.retryable=[502,504].includes(response.status);throw error;}
-   if(kind==='mesh'){
+   if(kind==='legacy'||kind==='pbr'){
+     const bytes=new Uint8Array(await response.arrayBuffer());
+     const data=kind==='legacy'?await decodeLegacyMaterial(bytes,id):decodePbrMaterial(bytes);
+     if(!this.closed)this.map(kind).set(id,data);
+   }else if(kind==='mesh'){
      const data=await decodeMesh(new Uint8Array(await response.arrayBuffer()));if(!this.closed){const bytes=[data,...data.alternatives].reduce((total,level)=>total+level.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+(f.normals?.byteLength??0)+f.uv.byteLength+f.indices.byteLength:0),0),0);if(this.meshBytes+bytes>128*1024*1024)throw Error('Local mesh budget reached');this.meshBytes+=bytes;this.meshes.set(id,data);}
    }else if(kind==='sculpt'){
      const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
@@ -104,7 +153,8 @@ export class AssetLoader {
      try{if(!this.closed){const evicted=await this.onTexture(id,bitmap,response.headers.get("X-Texture-Alpha")!=="opaque",this.desired.get("texture"+id)?.priority??100);if(!this.closed){for(const old of evicted??[])this.textures.delete(old);this.textures.set(id,true);}}}finally{bitmap.close();}
    }
  }
- stop(){this.closed=true;clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();}
+ stop(){this.closed=true;clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();this.legacy.clear();this.pbr.clear();}
 }
+
 
 

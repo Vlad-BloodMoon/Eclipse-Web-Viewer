@@ -1,3 +1,4 @@
+import {objectSurfaceWGSL,textureHasBlend} from './materials.mjs';
 import {texturePlan,TEXTURE_BUDGET} from './texture-budget.mjs';
 import { multiply, lookAt, perspective } from './math.mjs';
 import { dimensions, loadTerrain, sceneData } from './terrain.mjs';
@@ -25,9 +26,9 @@ async function start() {
   const core = instance.exports;
   let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0,environment=null,textureDemand=new Set(),textureEvictions=0;
   function setEnvironment(value){environment=value??null;document.querySelector("#environment-status").textContent=environment?environment.source+" · approximate sky/water":"No usable grid environment · fallback sky/water";invalidate();}
-  function clearAssets(){for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;environment=null;document.querySelector("#environment-status").textContent="Default preview";}
+  function clearAssets(){for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;environment=null;document.querySelector("#environment-status").textContent="Default preview";}
   function setTextureDemand(ids){textureDemand=new Set(ids);}
-  function textureStats(){return {bytes:textureBytes,budget:TEXTURE_BUDGET,resident:textures.size,required:batches.filter(b=>b.id&&b.buffer).length,missing:batches.filter(b=>b.id&&b.buffer&&!textures.has(b.id)).length,reduced:[...textures.values()].filter(t=>t.reduced).length,evictions:textureEvictions};}
+  function textureStats(){return {bytes:textureBytes,budget:TEXTURE_BUDGET,resident:textures.size,required:batches.filter(b=>b.textureId&&b.buffer).length,missing:batches.filter(b=>b.textureId&&b.buffer&&!textures.has(b.textureId)).length,reduced:[...textures.values()].filter(t=>t.reduced).length,evictions:textureEvictions};}
   function setTexture(id,bitmap,alpha=true,priority=0){
     if(textures.has(id))return [];
     const evicted=[];
@@ -68,17 +69,18 @@ async function start() {
     const old=new Map(batches.map(b=>[b.id,b])),next=[];
     for(const b of result.batches){
       const previous=old.get(b.id);old.delete(b.id);
-      if(b.vertices===null){if(previous)next.push({...previous,hasAlpha:b.hasAlpha});continue;}
+      if(b.vertices===null){if(previous)next.push({...previous,textureId:b.textureId??b.id,alphaMode:b.alphaMode??0,alphaCutoff:b.alphaCutoff??0,hasAlpha:b.hasAlpha});continue;}
       const count=b.vertices.length/9;
       if(previous?.buffer&&previous.capacity>=b.vertices.byteLength&&count){
-        device.queue.writeBuffer(previous.buffer,0,b.vertices);next.push({...previous,count,hasAlpha:b.hasAlpha});
+        device.queue.writeBuffer(previous.buffer,0,b.vertices);next.push({...previous,count,textureId:b.textureId??b.id,alphaMode:b.alphaMode??0,alphaCutoff:b.alphaCutoff??0,hasAlpha:b.hasAlpha});
       }else{
-        previous?.buffer?.destroy();next.push({id:b.id,buffer:makeBuffer(b.vertices),count,capacity:b.vertices.byteLength,hasAlpha:b.hasAlpha});
+        previous?.buffer?.destroy();next.push({id:b.id,textureId:b.textureId??b.id,alphaMode:b.alphaMode??0,alphaCutoff:b.alphaCutoff??0,buffer:makeBuffer(b.vertices),count,capacity:b.vertices.byteLength,hasAlpha:b.hasAlpha});
       }
     }
     for(const b of old.values())b.buffer?.destroy();batches=next;
+    const modes=new Set(batches.map(b=>b.alphaMode+'|'+b.alphaCutoff));for(const [key,value] of alphaBindings)if(!modes.has(key)){value.buffer.destroy();alphaBindings.delete(key);}
     document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+(result.sculptCount??0)+' sculpties · '+result.proxies+' bounds';
-    document.querySelector('#material-status').textContent=(result.solidObjects??0)+' plain · '+(result.texturedObjects??0)+' textured · '+(result.mixedObjects??0)+' mixed objects · '+(result.legacyMaterialCount??0)+' legacy material IDs · '+(result.pbrMaterialCount??0)+' PBR IDs · '+(result.specialFaces??0)+' faces with bump/shiny/glow/texgen (not fully rendered)'+(Object.keys(result.unsupportedShapes??{}).length?' · unsupported shape families: '+Object.entries(result.unsupportedShapes).map(([k,v])=>k+' '+v).join(', '):'');
+    document.querySelector('#material-status').textContent=(result.solidObjects??0)+' plain · '+(result.texturedObjects??0)+' textured · '+(result.mixedObjects??0)+' mixed objects · '+(result.legacyMaterialReady??0)+'/'+(result.legacyMaterialCount??0)+' legacy materials · '+(result.pbrMaterialReady??0)+'/'+(result.pbrMaterialCount??0)+' PBR base materials (not full PBR) · '+(result.specialFaces??0)+' faces with bump/shiny/glow/texgen (not fully rendered)'+(Object.keys(result.unsupportedShapes??{}).length?' · unsupported shape families: '+Object.entries(result.unsupportedShapes).map(([k,v])=>k+' '+v).join(', '):'');
     document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+'/'+(result.meshCandidates??result.meshCount)+' loaded mesh instances · '+(result.lodReduced??0)+' reduced LOD · '+(result.budgetDeferred??0)+' geometry budget deferred · '+(result.materialDeferred??0)+' material faces deferred · '+(result.triangles??0)+' object triangles · '+(result.sculptCount??0)+' sculpties · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped · '+(result.culled??0)+' outside draw distance · unsupported: '+(result.meshWaiting??0)+' mesh pending, '+(result.meshUnavailable??0)+' mesh unavailable, '+(result.sculptBounds??0)+' sculpt, '+(result.shapeBounds??0)+' complex prim'+(result.errors?' · '+result.errors+' decode errors':'');
     invalidate();
   }
@@ -198,31 +200,12 @@ async function start() {
   const textureLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},{binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}}]});
   // Opaque and partial-alpha fragments are rendered separately. Weighted
   // blended order-independent transparency avoids sorting thousands of faces.
-  const texShader=device.createShaderModule({code:`
-    struct Camera { viewProjection: mat4x4<f32> }
-    @group(0) @binding(0) var<uniform> camera: Camera;
-    @group(1) @binding(0) var texSampler:sampler;
-    @group(1) @binding(1) var tex:texture_2d<f32>;
-    struct V { @builtin(position) pos:vec4f, @location(0) color:vec4f, @location(1) uv:vec2f }
-    @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec4f,@location(2) uv:vec2f)->V {
-      var o:V;o.pos=camera.viewProjection*vec4f(p,1);o.color=c;o.uv=uv;return o;
-    }
-    fn surface(i:V)->vec4f{
-      let t=textureSample(tex,texSampler,i.uv)*i.color;
-      let c=max(t.rgb,vec3f(0));let srgb=select(12.92*c,1.055*pow(c,vec3f(1.0/2.4))-vec3f(.055),c>vec3f(.0031308));
-      return vec4f(srgb,t.a);
-    }
-    @fragment fn fs(i:V)->@location(0) vec4f {
-      let t=surface(i);if(t.a<0.995){discard;}return vec4f(t.rgb,1);
-    }
-    struct TransOut { @location(0) accum:vec4f, @location(1) reveal:vec4f }
-    @fragment fn fsTrans(i:V)->TransOut {
-      let t=surface(i);if(t.a<0.02||t.a>=0.995){discard;}
-      let w=clamp(t.a*8.0+0.01,0.01,8.0)*clamp(pow(1.0-i.pos.z*0.9,3.0)*100.0,0.01,10.0);
-      var o:TransOut;o.accum=vec4f(t.rgb*t.a*w,t.a*w);o.reveal=vec4f(t.a);return o;
-    }`
+  const alphaLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
+  const alphaBindings=new Map();
+  function alphaBind(b){const key=b.alphaMode+'|'+b.alphaCutoff;let t=alphaBindings.get(key);if(!t){const buffer=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});device.queue.writeBuffer(buffer,0,new Float32Array([b.alphaMode,b.alphaCutoff,0,0]));t={buffer,binding:device.createBindGroup({layout:alphaLayout,entries:[{binding:0,resource:{buffer}}]})};alphaBindings.set(key,t);}return t.binding;}
+  const texShader=device.createShaderModule({code:objectSurfaceWGSL
   });
-  const texLayout=device.createPipelineLayout({bindGroupLayouts:[cameraLayout,textureLayout]});
+  const texLayout=device.createPipelineLayout({bindGroupLayouts:[cameraLayout,textureLayout,alphaLayout]});
   const texVertex={module:texShader,entryPoint:'vs',buffers:[{arrayStride:36,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x4'},{shaderLocation:2,offset:28,format:'float32x2'}]}]};
   const texPipeline=await device.createRenderPipelineAsync({layout:texLayout,vertex:texVertex,fragment:{module:texShader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}});
   const addBlend={srcFactor:'one',dstFactor:'one',operation:'add'};
@@ -297,9 +280,9 @@ async function start() {
     pass.setPipeline(skyPipeline);pass.setBindGroup(0,envBinding);pass.draw(3);
     pass.setPipeline(pipeline);pass.setBindGroup(0,binding);
     if(buffer&&count){const land=landBind();if(land){pass.setPipeline(landPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,land);}pass.setVertexBuffer(0,buffer);pass.draw(count);}
-    if(batches.length){pass.setPipeline(texPipeline);pass.setBindGroup(0,binding);for(const b of batches){if(!b.buffer)continue;pass.setBindGroup(1,textureBind(b.id));pass.setVertexBuffer(0,b.buffer);pass.draw(b.count);}}
+    if(batches.length){pass.setPipeline(texPipeline);pass.setBindGroup(0,binding);for(const b of batches){if(!b.buffer)continue;pass.setBindGroup(1,textureBind(b.textureId));pass.setBindGroup(2,alphaBind(b));pass.setVertexBuffer(0,b.buffer);pass.draw(b.count);}}
     if(waterBuffer&&waterCount&&document.querySelector('#water-visible').checked){pass.setPipeline(waterPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,envBinding);pass.setVertexBuffer(0,waterBuffer);pass.draw(waterCount);}pass.end();
-    const translucent=batches.filter(b=>b.buffer&&(b.hasAlpha||textures.get(b.id)?.alpha));
+    const translucent=batches.filter(b=>b.buffer&&(b.hasAlpha||textureHasBlend(b.alphaMode)&&textures.get(b.textureId)?.alpha));
     if(translucent.length){
       ensureTrans();
       const transparent=encoder.beginRenderPass({
@@ -307,7 +290,7 @@ async function start() {
         depthStencilAttachment:{view:depth.createView(),depthLoadOp:'load',depthStoreOp:'store'}
       });
       transparent.setPipeline(transPipeline);transparent.setBindGroup(0,binding);
-      for(const b of translucent){transparent.setBindGroup(1,textureBind(b.id));transparent.setVertexBuffer(0,b.buffer);transparent.draw(b.count);}transparent.end();
+      for(const b of translucent){transparent.setBindGroup(1,textureBind(b.textureId));transparent.setBindGroup(2,alphaBind(b));transparent.setVertexBuffer(0,b.buffer);transparent.draw(b.count);}transparent.end();
       const composite=encoder.beginRenderPass({colorAttachments:[{view:colorView,loadOp:'load',storeOp:'store'}]});
       composite.setPipeline(compositePipeline);composite.setBindGroup(0,compositeBinding);composite.draw(3);composite.end();
     }
@@ -352,5 +335,6 @@ async function start() {
   activateLive(core,{viewState,uploadScene,uploadObjects,setWater,setEnvironment,setTexture,setTextureDemand,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});
+
 
 

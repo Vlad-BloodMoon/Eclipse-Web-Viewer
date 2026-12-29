@@ -1,3 +1,4 @@
+import {alphaPolicy,pbrUV} from './materials.mjs';
 import {sculptMesh} from './sculpt.mjs';
 // LLUDP layout reference: public Aurora crates/aurora-net/src/objects.rs and
 // message_template.msg; independent JS implementation for Eclipse.
@@ -184,8 +185,8 @@ export function planarUV(p,n,scale){
  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
  return [.5+2*dot(b,v),.5-2*dot(t,v)];
 }
-export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),primCore=null,limit=240000}={}){
- const groups=new Map(),alphaGroups=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
+export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),legacy=new Map(),pbr=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),primCore=null,limit=240000}={}){
+ const groups=new Map(),alphaGroups=new Set(),batchInfo=new Map(),legacyReady=new Set(),pbrReady=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
  const order=[];
  for(const o of store.items.values()){
    const t=world(o,store.items);if(!t)continue;
@@ -275,20 +276,30 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   let drawn=false,hasSolid=false,hasTexture=false;const specialSeen=new Set();
   for(const piece of pieces){
    const f=av||proxy?{...white,color:av?(o.uuid===agent?[.91,.73,.38,1]:[.27,.8,.69,1]):[.47,.53,.6,Math.min(.18,o.rgba?.[3]??1)]}:(o.faces?.[piece.face]??{...white,color:o.rgba??white.color});
-   if(f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')continue;
-   const texture=f.id==='5748deccf629461c9a36a35a221fe21f'||/^0+$/.test(f.id)?'':f.id;
+   const pbrId=!av&&!proxy?o.renderMaterials?.[piece.face]:null,legacyId=!av&&!proxy?f.materialId:null;
+   if(pbrId){pbrMaterials.add(pbrId);if(!pbr.has(pbrId))request('pbr',pbrId,priority-3);}
+   else if(legacyId){legacyMaterials.add(legacyId);if(!legacy.has(legacyId))request('legacy',legacyId,priority-3);}
+   const pm=pbrId?pbr.get(pbrId):null,lm=!pbrId&&legacyId?legacy.get(legacyId):null;
+   if(pm)pbrReady.add(pbrId);if(lm)legacyReady.add(legacyId);
+   if(legacyId&&pbrId)legacyMaterials.add(legacyId); // diagnostic, PBR takes precedence
+   const color=pm?pm.baseColor:f.color;
+   // An opaque PBR face may deliberately have transparent legacy fallback.
+   if(!pm&&(f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903'))continue;
+   if(pm?.mode==='BLEND'&&color[3]<.02)continue;
+   const candidate=pm?(pm.base?.id??''):f.id;
+   const texture=candidate==='5748deccf629461c9a36a35a221fe21f'||/^0+$/.test(candidate)?'':candidate;
    if(texture)request('texture',texture,priority);
-   const id=texture||'';if(f.color[3]<.995)alphaGroups.add(id);const indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
+   const policy=alphaPolicy(pm??lm),id=policy.mode?texture+'|'+policy.mode+'|'+policy.cutoff:texture;
+   if(color[3]<.995&&policy.mode!==5&&policy.mode!==6)alphaGroups.add(id);
+   const indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
    const n=indices?.length??3;
-
-   let arr=groups.get(id);if(!arr){if(groups.size>=1024){materialDeferred++;continue;}arr=[];groups.set(id,arr);}
-   if(id)hasTexture=true;else hasSolid=true;
-   if(!av&&!proxy){if(f.materialId)legacyMaterials.add(f.materialId);const pbr=o.renderMaterials?.[piece.face];if(pbr)pbrMaterials.add(pbr);if((f.bump||f.shiny||f.glow||f.texgen)&&!specialSeen.has(piece.face)){specialSeen.add(piece.face);specialFaces++;}}
-   const co=Math.cos(f.rotation),si=Math.sin(f.rotation),[red,green,blue,opacity]=f.color;
-   // TextureEntry color is a display-space tint. Convert before lighting
-   // and multiplication by the sampled linear sRGB texture.
+   let arr=groups.get(id);if(!arr){if(groups.size>=1024){materialDeferred++;continue;}arr=[];groups.set(id,arr);batchInfo.set(id,{textureId:texture,alphaMode:policy.mode,alphaCutoff:policy.cutoff});}
+   if(texture)hasTexture=true;else hasSolid=true;
+   if(!av&&!proxy&&(f.bump||f.shiny||f.glow||f.texgen)&&!specialSeen.has(piece.face)){specialSeen.add(piece.face);specialFaces++;}
+   const co=Math.cos(f.rotation),si=Math.sin(f.rotation),[red,green,blue,opacity]=color;
+   // Legacy TE is sRGB tint, glTF baseColorFactor already linear.
    const linear=v=>v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);
-   const lr=linear(red),lg=linear(green),lb=linear(blue);
+   const lr=pm?red:linear(red),lg=pm?green:linear(green),lb=pm?blue:linear(blue);
    for(let j=0;j<n;j+=3){
     const i0=indices?indices[j]:0,i1=indices?indices[j+1]:1,i2=indices?indices[j+2]:2;
     const vertex=k=>[positions[k*3],positions[k*3+1],positions[k*3+2]];
@@ -306,18 +317,20 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     const ids=[i0,i1,i2],points=[a,b,c];
     for(let k=0;k<3;k++){
       const p=local[k],id=ids[k],w=points[k];let x=piece.uv?piece.uv[k][0]-.5:uv?uv[id*2]-.5:axis===0?p[1]:p[0],y=piece.uv?piece.uv[k][1]-.5:uv?uv[id*2+1]-.5:axis===2?p[1]:p[2];
-      if(f.texgen===2&&!av&&!proxy){const n=normals?[normals[id*3],normals[id*3+1],normals[id*3+2]]:localNormal;const u=planarUV(p,n,scale);x=u[0]-.5;y=u[1]-.5;}
+      if(!pm&&f.texgen===2&&!av&&!proxy){const n=normals?[normals[id*3],normals[id*3+1],normals[id*3+2]]:localNormal;const u=planarUV(p,n,scale);x=u[0]-.5;y=u[1]-.5;}
       let lit=shade;
       if(normals&&!f.fullbright){const q=rotate(t.rot,[normals[id*3]/scale[0],normals[id*3+1]/scale[1],normals[id*3+2]/scale[2]]);lit=.64+.36*Math.abs((q[0]*.37+q[2]*.83-q[1]*.41)/(Math.hypot(...q)||1));}
-      arr.push(w[0],w[1],w[2],lr*lit,lg*lit,lb*lit,opacity,(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov));
+      const st=pm?pbrUV(x+.5,y+.5,pm.base):[(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov)];
+      arr.push(w[0],w[1],w[2],lr*lit,lg*lit,lb*lit,opacity,...st);
     }
     triangles++;drawn=true;
    }
   }
   if(drawn){rendered++;if(!av&&!proxy){if(hasTexture&&hasSolid)mixedObjects++;else if(hasTexture)texturedObjects++;else if(hasSolid)solidObjects++;}if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else if(loaded.primitive)primCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
  }
- return {batches:[...groups].map(([id,a])=>({id,vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
+ return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }
+
 
 
 

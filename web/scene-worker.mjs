@@ -7,6 +7,7 @@ self.onmessage=async({data})=>{
  try{
   if(data.type==='packets')engine.packets(data.events);
   else if(data.type==='mesh')engine.mesh(data.id,data.mesh);
+  else if(data.type==='material')engine.material(data.kind,data.id,data.material);
   else if(data.type==='sculpt')engine.sculpt(data.id,data.sculpt);
   else if(data.type==='build'){
    if(typeof self.location!=='undefined'){corePromise??=loadPrimCore();engine.primCore=await corePromise;}
@@ -16,4 +17,5 @@ self.onmessage=async({data})=>{
   }
  }catch(error){self.postMessage({type:'error',message:String(error.message??error)});}
 };
+
 

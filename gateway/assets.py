@@ -5,14 +5,15 @@ initial scene data. Only the login-returned seed and the named asset
 capabilities it returns may be contacted. No arbitrary URL proxy.
 """
 from environment import environment_snapshot, MAX_ENV
-import collections, hashlib, http.client, io, os, pathlib, re, socket, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xml.etree.ElementTree as ET
+import base64, struct, zlib, collections, hashlib, http.client, io, os, pathlib, re, socket, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xml.etree.ElementTree as ET
 
 MAX_ASSET=16*1024*1024
 MAX_CAPS=256*1024
+MAX_MATERIAL=256*1024
 CONCURRENT_ASSETS=4
 DISK_LIMIT=512*1024*1024
 DISK_FILES=4096
-CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset','ExtEnvironment','EnvironmentSettings')
+CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset','ExtEnvironment','EnvironmentSettings','RenderMaterials')
 class AssetError(Exception): pass
 class AssetBusy(AssetError): pass
 class AssetTimeout(AssetError): pass
@@ -66,7 +67,7 @@ def read_limited(response,limit,deadline_at=None,sock=None):
         if len(out)>limit: raise AssetError('Asset exceeds size limit.')
         if length is not None and len(out)==length:return bytes(out)
 
-def bounded_asset_get(config,target,deadline=12,limit=MAX_ASSET):
+def bounded_asset_get(config,target,deadline=12,limit=MAX_ASSET,body=None):
     """No redirects, no proxy, and an actual deadline even for slow headers
     or a response that trickles bytes without ever hitting a socket timeout.
     """
@@ -85,7 +86,9 @@ def bounded_asset_get(config,target,deadline=12,limit=MAX_ASSET):
             except OSError: pass
         timer=threading.Timer(deadline,expire);timer.daemon=True;timer.start()
         path=urllib.parse.urlunsplit(('', '',u.path or '/',u.query,''))
-        conn.request('GET',path,headers={'Accept-Encoding':'identity','Connection':'close'})
+        headers={'Accept-Encoding':'identity','Connection':'close'}
+        if body is not None: headers['Content-Type']='application/llsd+xml'
+        conn.request('POST' if body is not None else 'GET',path,body=body,headers=headers)
         with conn.getresponse() as response:
             if response.status not in (200,206):
                 raise urllib.error.HTTPError(target,response.status,'Asset HTTP status',None,None)
@@ -98,6 +101,26 @@ def bounded_asset_get(config,target,deadline=12,limit=MAX_ASSET):
     finally:
         if timer: timer.cancel()
         conn.close()
+
+def material_request(ident):
+    # Read-only RenderMaterials POST: binary LLSD array of binary UUIDs,
+    # zlib inside XML LLSD. Never use PUT or the unbounded all-materials GET.
+    raw=b'['+struct.pack('>i',1)+b'b'+struct.pack('>i',16)+ident.bytes+b']'
+    return b'<llsd><map><key>Zipped</key><binary encoding="base64">'+base64.b64encode(zlib.compress(raw))+b'</binary></map></llsd>'
+
+def material_response(raw):
+    if len(raw)>MAX_MATERIAL or b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():
+        raise AssetError('Invalid material response.')
+    try:
+        root=ET.fromstring(raw)
+        if root.tag!='llsd' or len(root)!=1 or root[0].tag!='map': raise ValueError()
+        fields=list(root[0])
+        if len(fields)!=2 or fields[0].tag!='key' or fields[0].text!='Zipped' or fields[1].tag!='binary': raise ValueError()
+        data=base64.b64decode(''.join((fields[1].text or '').split()),validate=True)
+        if not data or len(data)>MAX_MATERIAL: raise ValueError()
+        # Browser checks decompressed size and matches UUID to response.
+        return data
+    except (ValueError,ET.ParseError) as exc: raise AssetError('Invalid material response.') from exc
 
 def parse_caps(data):
     if len(data)>MAX_CAPS or b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
@@ -156,7 +179,7 @@ class DiskCache:
         self.root.mkdir(parents=True,exist_ok=True,mode=0o700)
         files=[]
         for entry in self.root.iterdir():
-            if re.fullmatch(r'[0-9a-f]{64}-(texture|mesh|sculpt)-[0-9a-f]{32}\.bin',entry.name):
+            if re.fullmatch(r'[0-9a-f]{64}-(texture|mesh|sculpt|legacy|pbr)-[0-9a-f]{32}\.bin',entry.name):
                 try:
                     st=entry.stat(); files.append((st.st_mtime_ns,entry,st.st_size))
                 except OSError: pass
@@ -232,7 +255,7 @@ class Assets:
         return None
 
     def get(self,kind,id):
-        if kind not in ('texture','mesh','sculpt'): raise AssetError('Unknown asset type.')
+        if kind not in ('texture','mesh','sculpt','legacy','pbr'): raise AssetError('Unknown asset type.')
         ident=uuid.UUID(id)
         if not ident.int: raise AssetError('Null asset ID.')
         key=(kind,ident.hex)
@@ -240,8 +263,10 @@ class Assets:
             if key in self.cache:
                 self.cache.move_to_end(key); return self.cache[key]
             if not self.ready: raise AssetError('CAPS not ready.')
-            cap=(self.caps.get('GetTexture') if kind in ('texture','sculpt') else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
-            alternate=self.caps.get('ViewerAsset')
+            if kind=='legacy': cap=self.caps.get('RenderMaterials')
+            elif kind=='pbr': cap=self.caps.get('ViewerAsset')
+            else: cap=(self.caps.get('GetTexture') if kind in ('texture','sculpt') else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
+            alternate=self.caps.get('ViewerAsset') if kind in ('texture','sculpt','mesh') else None
         if alternate==cap: alternate=None
         if not cap: raise AssetError('Grid did not grant this asset capability.')
         cached=self.disk.get(*key) if self.disk else None
@@ -253,12 +278,15 @@ class Assets:
             raise AssetBusy('Asset loader busy.')
         try:
             def download(endpoint):
+                if kind=='legacy':
+                    with self.lock: self.attempts+=1
+                    return material_response(bounded_asset_get(self.config,endpoint,limit=MAX_MATERIAL,body=material_request(ident)))
                 url=urllib.parse.urlsplit(endpoint)
                 query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
-                query.append(('texture_id' if kind in ('texture','sculpt') else 'mesh_id',str(ident)))
+                query.append(('material_id' if kind=='pbr' else 'texture_id' if kind in ('texture','sculpt') else 'mesh_id',str(ident)))
                 target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
                 with self.lock: self.attempts+=1
-                return bounded_asset_get(self.config,target)
+                return bounded_asset_get(self.config,target,limit=MAX_MATERIAL) if kind=='pbr' else bounded_asset_get(self.config,target)
             start=time.monotonic()
             try:
                 raw=download(cap)
@@ -293,5 +321,6 @@ class Assets:
             raise
         finally:
             self.slots.release()
+
 
 
