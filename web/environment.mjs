@@ -48,7 +48,8 @@ function direction(q,fallback){
 }
 const scalar=(v,d,min=0,max=1)=>Number.isFinite(v)?clamp(v,min,max):d;
 const vec=(v,d,min=0,max=1)=>Array.isArray(v)&&v.length===d.length&&v.every(Number.isFinite)?v.map(x=>clamp(x,min,max)):d;
-export function packEnvironment(s,view,seconds=0,cloudReady=false,waterReady=false,sunReady=false,moonReady=false){
+export function packEnvironment(s,view,seconds=0,cloudReady=false,waterReady=false,sunReady=false,moonReady=false,compatible=true){
+ if(compatible&&s.compat_haze)s={...s,horizon:s.compat_horizon,density:s.compat_density,haze_horizon:s.compat_haze_horizon,haze_density:s.compat_haze_density};
  const sun=direction(s.sun_rotation,vec(s.sun,[0,.8,-.6],-1,1)),moon=direction(s.moon_rotation,sun.map(x=>-x));
  const sunOn=clamp(sun[1]*8+.2,0,1),moonOn=clamp(moon[1]*8,0,1);
  return new Float32Array([...view,
@@ -65,7 +66,7 @@ export function packEnvironment(s,view,seconds=0,cloudReady=false,waterReady=fal
   scalar(s.fresnel_scale,.4,0,2),scalar(s.fresnel_offset,.2,0,1),scalar(s.normal_scale?.[0],1,0,8),waterReady?1:0,
   ...vec(s.cloud_density,[1,.526,1],-20,20),scalar(s.cloud_variance,0,0,1),
   ...vec(s.cloud_detail,[1,.526,1],-20,20),scalar(s.droplet_radius,80,5,1024),
-  scalar(s.max_y,1605,1,10000),scalar(s.distance_multiplier,.8,0,10),scalar(s.moisture_level,0),scalar(s.ice_level,0),
+  scalar(s.max_y,1605,1,10000),scalar(s.distance_multiplier,.8,0,10),compatible?1:0,scalar(s.ice_level,0),
   sunReady?1:0,moonReady?1:0,scalar(s.glow?.[0],5,.01,100),scalar(s.glow?.[2],-.48,-4,0)
  ]);
 }
@@ -99,9 +100,9 @@ struct V{@builtin(position) pos:vec4f,@location(0) ndc:vec2f};
  let scatter=vec3f(1)-exp(-extinction*env.atmosphere.z*path);
  let highSky=mix(env.zenith.rgb,env.horizon.rgb,.12);
  let hazeColor=env.horizon.rgb+vec3f(env.horizon.w*.22);
- let sky=mix(highSky,hazeColor,clamp(scatter,vec3f(0),vec3f(1)))*day;
+ let sky=mix(mix(highSky,hazeColor,clamp(scatter,vec3f(0),vec3f(1))),mix(env.horizon.rgb,env.zenith.rgb,pow(el,.43+env.zenith.w)),env.optics.z)*day;
  let sa=clamp(dot(ray,env.sun.xyz),-1.0,1.0);
- let glow=env.sun.w*clamp(pow(max(.002,(1.0-sa)*env.celestial.z),env.celestial.w)*.035,0.0,1.0);
+ let glow=env.sun.w*mix(clamp(pow(max(.002,(1.0-sa)*env.celestial.z),env.celestial.w)*.035,0.0,1.0),pow(max(sa,0.0),24.0)*.20+pow(max(sa,0.0),450.0/max(env.sunlight.w,.1))*.7,env.optics.z);
  let suv=discUV(ray,env.sun.xyz,max(.002,.012*env.sunlight.w));
  let muv=discUV(ray,env.moon.xyz,max(.002,.014*env.atmosphere.x));
  let sunImage=textureSample(sunTex,smp,clamp(suv,vec2f(0),vec2f(1)));
@@ -123,7 +124,10 @@ struct V{@builtin(position) pos:vec4f,@location(0) ndc:vec2f};
  let coverage=clamp(env.cloud.w+(coarse-.5)*.8+(detail-.5)*clamp(env.cloudDetail.z,0.0,2.0)*.35-env.cloudDensity.w*.12,0.0,1.0);
  let clouds=smoothstep(.25,.55,coverage)*clamp(env.cloudDensity.z,0.0,1.0)*env.cloudMotion.w*smoothstep(0.0,.13,el)*select(0.0,1.0,env.cloudMotion.z>.001);
  let cloudLight=mix(env.cloud.rgb*(.45+day*.55),hazeColor*day,scatter*.6);
- let col=mix(background,cloudLight,clouds);
+ let oldUV=ray.xz/max(el,.15)*env.cloudMotion.z+scroll;
+ let noise=textureSample(cloudTex,smp,oldUV).r;
+ let oldClouds=smoothstep(1.0-env.cloud.w-.1,1.0-env.cloud.w+.1,noise)*env.cloudMotion.w*env.cloud.w*smoothstep(.10,.30,el);
+ let col=mix(mix(background,cloudLight,clouds),mix(background,env.cloud.rgb*day,oldClouds),env.optics.z);
  return vec4f(clamp(col,vec3f(0),vec3f(1)),1);
 }`;
 export const waterWGSL=ENV_WGSL+`
@@ -150,4 +154,5 @@ struct V{@builtin(position) pos:vec4f,@location(0) world:vec3f};
  let fog=1.0-exp(-d*max(env.water.w,.1)*.00007);
  return vec4f(clamp(mix(base,env.horizon.rgb*day,fog),vec3f(0),vec3f(1)),.78+fresnel*.2);
 }`;
+
 

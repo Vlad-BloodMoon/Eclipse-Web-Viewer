@@ -34,6 +34,7 @@ export function decodeJ2K(input,JpxImage,maxSize=1024,sculpt=false){
  for(const t of j.tiles){
   const x0=t.left-h.offset[0],y0=t.top-h.offset[1];
   if(x0<0||y0<0||x0+t.width>h.width||y0+t.height>h.height||t.items.length!==t.width*t.height*h.components)throw Error('Invalid J2K tile');
+  if(!sculpt&&!alpha&&(h.components===2||h.components===4)){for(let i=h.components-1;i<t.items.length;i+=h.components){if(t.items[i]!==255){alpha=true;break;}}}
   for(let y=Math.max(0,Math.ceil(y0*height/h.height));y<Math.min(height,Math.ceil((y0+t.height)*height/h.height));y++){
    const sy=Math.floor(y*h.height/height)-y0;
    for(let x=Math.max(0,Math.ceil(x0*w/h.width));x<Math.min(w,Math.ceil((x0+t.width)*w/h.width));x++){
@@ -44,5 +45,6 @@ export function decodeJ2K(input,JpxImage,maxSize=1024,sculpt=false){
   }
  }
  if(covered!==w*height)throw Error('Incomplete J2K image');
- return {width:w,height,pixels,alpha};
+ return {width:w,height,pixels,alpha,sourceWidth:h.width,sourceHeight:h.height};
 }
+

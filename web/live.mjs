@@ -2,7 +2,7 @@ import {clearAssetCache} from './asset-cache.mjs';
 import {environmentAssets} from './environment.mjs';
 import {AssetLoader} from './assets.mjs';
 // Login only for an explicitly advertised same-origin HTTPS relay or loopback.
-export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-14'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
+export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-15'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
 export async function activateLive(core, callbacks) {
   const local=location.hostname==='127.0.0.1';
   if(!local&&location.protocol!=='https:')return;
@@ -38,6 +38,7 @@ export async function activateLive(core, callbacks) {
   loginLayer.hidden=false;openLogin.hidden=false;openLogin.addEventListener('click',()=>{loginLayer.hidden=false;});document.querySelector('#dismiss-login').addEventListener('click',()=>{loginLayer.hidden=true;});toolbarLogout.addEventListener('click',()=>logout.click());
   let session=null, polling=false, region='Waiting for simulator', drawn=false, dirty=false, lastBuild=0;
   let loader=null,terrainInfo=null,capsState='Waiting for CAPS',lastView=null,buildMs=0;
+  let lastDiagnostics=0,lastUpgradeCheck=0;
   let timer=0, worker=null, workerBusy=false, receivedObjects=0, uploadMs=0, objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
   let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0;const keys=new Set();
   const keyFlags={w:1,z:1,s:2,a:4,q:4,d:8,' ':16};
@@ -88,7 +89,7 @@ export async function activateLive(core, callbacks) {
       callbacks.workspace.updateWorld({items:data.items,width:active.width,height:active.height,pos,agent:active.agent,region});
       loader?.beginFrame();requestEnvironmentAssets();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
       for(const {kind,id,priority} of data.requests)loader?.request(kind,id,priority);
-      callbacks.setTextureDemand([...loader?.desired.values()??[]].filter(a=>a.kind==='texture'||a.kind==='data').map(a=>a.kind==='data'?'data:'+a.id:a.id));
+      if(loader)loader.setUpgradeCandidates(callbacks.setTextureDemand([...loader.desired.values()].filter(a=>a.kind==='texture'||a.kind==='data')));
       loader?.endFrame();
       const start=performance.now();callbacks.uploadObjects(data.result);uploadMs=Math.round(performance.now()-start);
     };
@@ -137,11 +138,13 @@ export async function activateLive(core, callbacks) {
         const force=objectDirty;objectDirty=false;lastObjects=performance.now();workerBusy=true;
         worker.postMessage({type:'build',force,options:{width:active.width,height:active.height,bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view,limit:Number(document.querySelector('#geometry-quality').value)}});
       }
-      if(loader){
+      if(loader&&performance.now()-lastDiagnostics>500){
+        lastDiagnostics=performance.now();
+        if(lastDiagnostics-lastUpgradeCheck>1500){lastUpgradeCheck=lastDiagnostics;loader.setUpgradeCandidates(callbacks.setTextureDemand([...loader.desired.values()].filter(a=>a.kind==='texture'||a.kind==='data')));}
         if(performance.now()-lastEnvRequest>2000){lastEnvRequest=performance.now();requestEnvironmentAssets();}
         const m=result.assetMetrics??{},ts=callbacks.textureStats();
-        document.querySelector('#texture-status').textContent=ts.resident+' resident · '+ts.missing+'/'+ts.required+' required texture IDs missing · '+ts.reduced+' reduced resolution · '+(ts.bytes/1048576).toFixed(1)+' / '+(ts.budget/1048576)+' MiB incl. mipmaps · '+ts.evictions+' evicted';
-        document.querySelector('#asset-status').textContent=capsState+' · '+[...loader.textures.values()].filter(Boolean).length+' textures · '+[...loader.meshes.values()].filter(Boolean).length+' mesh assets · '+[...loader.sculpts.values()].filter(Boolean).length+' sculpt maps · '+loader.pending.size+' pending ('+[...loader.desired.values()].filter(a=>!loader.map(a.kind).has(a.id)&&!loader.pending.has(a.kind+a.id)&&!loader.retrying.has(a.kind+a.id)&&!loader.localDeferred.has(a.kind+a.id)).length+' beyond queue, '+loader.active+' active, oldest '+Math.round(Math.max(0,...[...loader.inflight.values()].map(t=>performance.now()-t))/1000)+' s, '+loader.retrying.size+' network retry, '+loader.localDeferred.size+' local budget deferred) · '+(config.rawTextures?loader.disk?.hits??0:result.diskCacheHits??0)+' disk cache hits ('+((config.rawTextures?!!loader.disk:config.assetCache)?'enabled':'disabled')+') · '+loader.failures+' unavailable · '+loader.busyCount+' temporary busy replies · '+(m.decoding??0)+' decoding on relay · '+(m.downloads??0)+' transfers / '+(m.attempts??0)+' attempts / '+(m.errors??0)+' errors · '+(m.fallbackAttempts??0)+' alternate CAPS requests / '+(m.fallbackRecovered??0)+' recovered, '+((m.downloadBytes??0)/1048576).toFixed(1)+' MiB · mean HTTP '+(m.transferMs??0)+' ms / relay decode '+(m.decodeMs??0)+' ms · client body '+Math.round(loader.bodyMs/Math.max(1,loader.bodyCount))+' ms / image decode '+Math.round((loader.decoder?.decodeMs??0)/Math.max(1,loader.decoder?.completed??0))+' ms / worker wait '+Math.round((loader.decoder?.waitMs??0)/Math.max(1,loader.decoder?.completed??0))+' ms / material decode '+Math.round(loader.materialDecodeMs/Math.max(1,loader.materialDecodeCount))+' ms · '+(loader.decoder?.lanes.length??0)+' client workers · scene build '+buildMs+ ' ms (worker) · GPU upload '+uploadMs+' ms · '+receivedObjects+' received · '+(result.backlog??0)+' queued packets · '+(result.cacheMisses??0)+' cache misses · '+config.bandwidthKbps+' kbit/s requested'+(loader.failureTypes.size?' · client failures: '+[...loader.failureTypes].map(([k,v])=>k+' '+v).join(', '):'')+(Object.keys(m.errorTypes??{}).length?' · upstream failures: '+Object.entries(m.errorTypes).map(([k,v])=>k+' '+v).join(', '):'');
+        document.querySelector('#texture-status').textContent=ts.resident+' resident · '+ts.missing+'/'+ts.required+' required texture IDs missing · '+ts.reduced+' reduced resolution · '+(ts.bytes/1048576).toFixed(1)+' / '+(ts.budget/1048576)+' MiB incl. mipmaps · '+ts.evictions+' evicted · '+ts.fps+' FPS (observed frames)';
+        document.querySelector('#asset-status').textContent=capsState+' · '+[...loader.textures.values()].filter(Boolean).length+' textures · '+[...loader.meshes.values()].filter(Boolean).length+' mesh assets · '+[...loader.sculpts.values()].filter(Boolean).length+' sculpt maps · '+loader.pending.size+' pending ('+[...loader.desired.values()].filter(a=>!loader.map(a.kind).has(a.id)&&!loader.pending.has(a.kind+a.id)&&!loader.retrying.has(a.kind+a.id)&&!loader.localDeferred.has(a.kind+a.id)).length+' beyond queue, '+loader.active+' active, oldest '+Math.round(Math.max(0,...[...loader.inflight.values()].map(t=>performance.now()-t))/1000)+' s, '+loader.retrying.size+' network retry, '+loader.localDeferred.size+' local budget deferred) · '+(config.rawTextures?Math.max(0,(loader.disk?.hits??0)-loader.decodedHits):result.diskCacheHits??0)+' raw disk cache hits · '+loader.decodedHits+' decoded cache hits · '+loader.upgrades+' quality upgrades · '+loader.networkActive+' active network ('+((config.rawTextures?!!loader.disk:config.assetCache)?'enabled':'disabled')+') · '+loader.failures+' unavailable · '+loader.busyCount+' temporary busy replies · '+(m.decoding??0)+' decoding on relay · '+(m.downloads??0)+' transfers / '+(m.attempts??0)+' attempts / '+(m.errors??0)+' errors · '+(m.fallbackAttempts??0)+' alternate CAPS requests / '+(m.fallbackRecovered??0)+' recovered, '+((m.downloadBytes??0)/1048576).toFixed(1)+' MiB · mean HTTP '+(m.transferMs??0)+' ms / relay decode '+(m.decodeMs??0)+' ms · client body '+Math.round(loader.bodyMs/Math.max(1,loader.bodyCount))+' ms / image decode '+Math.round((loader.decoder?.decodeMs??0)/Math.max(1,loader.decoder?.completed??0))+' ms / worker wait '+Math.round((loader.decoder?.waitMs??0)/Math.max(1,loader.decoder?.completed??0))+' ms / material decode '+Math.round(loader.materialDecodeMs/Math.max(1,loader.materialDecodeCount))+' ms · '+(loader.decoder?.lanes.length??0)+' client workers · scene build '+buildMs+ ' ms (worker) · GPU upload '+uploadMs+' ms · '+receivedObjects+' received · '+(result.backlog??0)+' queued packets · '+(result.cacheMisses??0)+' cache misses · '+config.bandwidthKbps+' kbit/s requested'+(loader.failureTypes.size?' · client failures: '+[...loader.failureTypes].map(([k,v])=>k+' '+v).join(', '):'')+(Object.keys(m.errorTypes??{}).length?' · upstream failures: '+Object.entries(m.errorTypes).map(([k,v])=>k+' '+v).join(', '):'');
       }
       if(result.closed){finish('Simulator session closed. Last scene remains visible.');return;}
     } catch(e){if(session===active)finish('Gateway connection ended: '+e.message);return;}
@@ -177,6 +180,7 @@ export async function activateLive(core, callbacks) {
     if(session)fetch('./api/logout',{method:'POST',headers:auth(),keepalive:true}).catch(()=>{});
   });
 }
+
 
 
 

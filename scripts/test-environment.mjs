@@ -20,3 +20,9 @@ assert.equal(packed[72],2000);assert.equal(packed[76],1);assert.equal(packed[77]
 assert.ok(Math.abs(packed[66]-.8)<1e-6);
 console.log('Environment cycle, EEP optics and actual celestial texture packing passed');
 
+
+const palette={compat_haze:true,compat_horizon:[.5,.7,.9],compat_density:[.1,.2,.3],compat_haze_horizon:.15,compat_haze_density:.12,horizon:[.2,.3,.4],density:[.7,.8,.9]};
+const compatible=packEnvironment(palette,Array(16).fill(0));
+const experimental=packEnvironment(palette,Array(16).fill(0),0,false,false,false,false,false);
+assert.ok(Math.abs(compatible[16]-.5)<1e-6&&Math.abs(experimental[16]-.2)<1e-6);
+assert.equal(compatible[74],1);assert.equal(experimental[74],0);

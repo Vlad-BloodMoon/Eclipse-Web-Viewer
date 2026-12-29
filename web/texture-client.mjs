@@ -4,8 +4,8 @@ export class TextureDecoder{
   this.queue=[];this.lanes=Array.from({length:Math.max(1,Math.min(2,lanes))},()=>({worker:null,active:null,timer:null}));
   this.serial=0;this.closed=false;this.completed=0;this.waitMs=0;this.decodeMs=0;
  }
- decode(kind,buffer){if(this.closed)return Promise.reject(Error('Decoder closed'));
-  return new Promise((resolve,reject)=>{if(this.queue.length>=8){reject(Error('Decoder queue budget'));return;}this.queue.push({id:++this.serial,kind,buffer,resolve,reject,queued:performance.now()});this.next();});}
+ decode(kind,buffer,edge=1024){if(this.closed)return Promise.reject(Error('Decoder closed'));
+  return new Promise((resolve,reject)=>{if(this.queue.length>=8){reject(Error('Decoder queue budget'));return;}this.queue.push({id:++this.serial,kind,buffer,edge,resolve,reject,queued:performance.now()});this.next();});}
  next(){
   if(this.closed)return;
   for(const lane of this.lanes){
@@ -19,7 +19,7 @@ export class TextureDecoder{
      worker.onerror=()=>{if(lane.worker===worker)this.reset(lane,Error('Texture worker failed'));};
     }
     lane.timer=setTimeout(()=>this.reset(lane,Error('Texture decode deadline exceeded')),15000);
-    const {id,kind,buffer}=lane.active;lane.worker.postMessage({id,kind,buffer},[buffer]);
+    const {id,kind,buffer,edge}=lane.active;lane.worker.postMessage({id,kind,buffer,edge},[buffer]);
    }catch(error){this.reset(lane,error);}
   }
  }

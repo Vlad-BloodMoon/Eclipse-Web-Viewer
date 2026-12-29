@@ -54,6 +54,12 @@ def asset_id(v):
 def clean_frame(frame,kind):
     result={}
     if kind=='sky' and isinstance(frame.get('legacy_haze'),dict):
+        # Preserve the pre-Alpha14 flat/default palette for regression comparison.
+        result['compat_haze']=True
+        for name,key,default in [('horizon','blue_horizon',[.52,.75,.86]),('density','blue_density',[.18,.38,.68])]:
+            result['compat_'+name]=vec(frame,key,3) or default
+        for name,default in [('haze_horizon',.15),('haze_density',.12)]:
+            result['compat_'+name]=frame[name] if finite(frame.get(name)) else default
         # EEP stores legacy atmospheric fields in this nested map. As in
         # viewers, a present nested setting takes precedence over flat values.
         frame=dict(frame)

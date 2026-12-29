@@ -1,5 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Relay client fixture</title><script type="module">
 import {TextureDecoder} from '../dist/texture-client.mjs';
+import {AssetLoader} from '../dist/assets.mjs';
+import {packDecoded,unpackDecoded} from '../dist/decoded-cache.mjs';
 import {LocalAssetCache,clearAssetCache} from '../dist/asset-cache.mjs';
 const bytes=Uint8Array.from(atob('/0//UQAyAAAAAAAgAAAAIAAAAAAAAAAAAAAAIAAAACAAAAAAAAAAAAAEBwEBBwEBBwEBBwEB/1IADAAAAAEABQQEAAH/XAATQEBISFBISFBISFBISFBISFD/ZAAlAAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAA1AAH/k8+0CAmHw+cECB/PtAgEd9+ACAeAgICAgICAgICAgICAgICAgICAgP/Z'),c=>c.charCodeAt(0));
 let result;const decoder=new TextureDecoder(2);
@@ -13,8 +15,27 @@ try{
  if(!cached||new Uint8Array(cached).join(',')!==bytes.join(',')||await b.get('texture',id)!==null)throw Error('Cache isolation or round-trip failed');
  await a.put('pbr',id,Uint8Array.of(1,2).buffer);
  if(new Uint8Array(await a.get('pbr',id)).join(',')!=='1,2'||new Uint8Array(await a.get('texture',id)).join(',')!==bytes.join(','))throw Error('PBR cache key collision');
+ const packed=packDecoded(image);
+ await a.put('decoded-data',id,packed);
+ const record=unpackDecoded(await a.get('decoded-data',id));
+ if(record.pixels.slice(0,4).join(',')!=='12,101,197,0'||record.sourceWidth!==32||await b.get('decoded-data',id)!==null||await a.get('decoded-texture',id)!==null)throw Error('Decoded cache isolation/format failed');
+ if(unpackDecoded(packed.slice(0,-1)))throw Error('Truncated decoded image accepted');
+ const originalFetch=globalThis.fetch;let calls=0,uploads=0,cold,warm;
+ try{
+  globalThis.fetch=async()=>{calls++;return new Response(bytes.slice().buffer);};
+  const upload=(key,bitmap)=>{if(bitmap.pixels[1]!==101)throw Error('Wrong cached pixels');uploads++;return [];};
+  cold=new AssetLoader({},()=>{},upload,6,true,'grid|fixture');
+  await cold.fetch('texture',id);
+  for(let i=0;i<100&&!await cold.disk.get('decoded-texture',id);i++)await new Promise(r=>setTimeout(r,10));
+  if(cold.decoder.completed!==1||calls!==1||!await cold.disk.get('decoded-texture',id))throw Error('Cold decode not persisted');
+  cold.stop();
+  warm=new AssetLoader({},()=>{},upload,6,true,'grid|fixture');
+  await warm.fetch('texture',id);
+  if(warm.decoder.completed!==0||warm.decodedHits!==1||calls!==1||uploads!==2)throw Error('Warm reconnect re-decoded or downloaded asset');
+ }finally{globalThis.fetch=originalFetch;cold?.stop();warm?.stop();}
  a.stop();b.stop();await new Promise(r=>setTimeout(r,100));await clearAssetCache();
- result={ok:true,message:'Browser worker decoded RGBA including zero alpha; IndexedDB raw cache round-trip, isolation and deletion passed'};
+ result={ok:true,message:'Browser worker decoded RGBA including zero alpha; IndexedDB raw/decoded isolation, deletion, cold decode and warm no-download/no-decode reconnect passed'};
 }catch(e){result={ok:false,message:String(e.stack??e)};}finally{decoder.stop();}
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>
+

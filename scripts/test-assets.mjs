@@ -254,3 +254,11 @@ console.log('Assets beyond former lifetime count, resident eviction, and local b
  dense.stop();
  console.log('Dense demand beyond 2048 drains without new geometry or raised concurrency');
 }
+
+// Packed decoded RGBA is distinct from compressed assets; malformed cache records are rejected.
+const {packDecoded,unpackDecoded}=await import('../web/decoded-cache.mjs');
+const record=packDecoded({width:2,height:1,sourceWidth:4,sourceHeight:2,pixels:Uint8Array.of(1,2,3,0,4,5,6,255),alpha:true});
+assert.deepEqual([...unpackDecoded(record).pixels],[1,2,3,0,4,5,6,255]);
+assert.equal(unpackDecoded(record).sourceWidth,4);
+assert.equal(unpackDecoded(record.slice(0,-1)),null);
+console.log('Decoded image cache record and bounds passed');

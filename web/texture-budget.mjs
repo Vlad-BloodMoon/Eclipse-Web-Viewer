@@ -7,9 +7,9 @@ export function mipBytes(w,h){
  let bytes=0;
  for(;;){bytes+=w*h*4;if(w===1&&h===1)return bytes;w=Math.max(1,w>>1);h=Math.max(1,h>>1);}
 }
-export function texturePlan(w,h,{used=0,count=0,priority=0,budget=TEXTURE_BUDGET,capacity=TEXTURE_CAPACITY}={}){
+export function texturePlan(w,h,{used=0,count=0,priority=0,budget=TEXTURE_BUDGET,capacity=TEXTURE_CAPACITY,reserveEdge=FALLBACK_EDGE}={}){
  if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||count>=capacity)return null;
- const spare=budget-used-Math.max(0,capacity-count-1)*mipBytes(FALLBACK_EDGE,FALLBACK_EDGE);
+ const spare=budget-used-Math.max(0,capacity-count-1)*mipBytes(reserveEdge,reserveEdge);
  const cap=priority<8?1024:priority<25?512:priority<70?256:128;
  let edge=Math.min(Math.max(w,h),cap),tw,th,bytes;
  for(;;){
@@ -18,3 +18,4 @@ export function texturePlan(w,h,{used=0,count=0,priority=0,budget=TEXTURE_BUDGET
    if(edge<=1)return null;edge=Math.max(1,Math.floor(edge/2));
  }
 }
+

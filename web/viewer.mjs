@@ -1,6 +1,7 @@
 import {ENV_BYTES,ENV_WGSL,skyWGSL,waterWGSL,sampleEnvironment,packEnvironment} from './environment.mjs';
 import {litSurfaceWGSL,LIT_STRIDE,mapSlots,materialUniform} from './lit-materials.mjs';
 import {objectSurfaceWGSL,textureHasBlend} from './materials.mjs';
+import {desiredEdge} from './decoded-cache.mjs';
 import {texturePlan,TEXTURE_BUDGET} from './texture-budget.mjs';
 import { multiply, lookAt, perspective } from './math.mjs';
 import { dimensions, loadTerrain, sceneData } from './terrain.mjs';
@@ -26,32 +27,48 @@ async function start() {
   if (!result.ok) throw new Error('WebAssembly module missing. Build the project first.');
   const { instance } = await WebAssembly.instantiate(await result.arrayBuffer());
   const core = instance.exports;
-  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0,environment=null,environmentStart=0,environmentTimer=0,environmentBinds=new Map(),textureDemand=new Set(),textureEvictions=0;
+  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0,environment=null,environmentStart=0,environmentTimer=0,environmentBinds=new Map(),textureDemand=new Set(),textureEvictions=0,framePending=false;
+  const budget=()=>Number(document.querySelector("#texture-memory").value)*1048576;
+  const envMode=()=>document.querySelector("#environment-mode").value;
+  const animationRate=()=>Number(document.querySelector("#environment-rate").value);
   function setEnvironment(value){
     clearInterval(environmentTimer);environment=value??null;environmentStart=performance.now();environmentBinds.clear();
     document.querySelector("#environment-status").textContent=environment?environment.source+" · local interpolated sky/water":"No usable grid environment · fallback sky/water";
-    if(environment)environmentTimer=setInterval(()=>{if(!document.hidden&&alive)invalidate();},1000/30);
+    if(environment)environmentTimer=setInterval(()=>{if(!document.hidden&&alive&&!framePending&&animationRate()>0&&performance.now()-lastDraw>=1000/animationRate())invalidate();},16);
     invalidate();
   }
   function clearAssets(){for(const t of litBindings.values())t.buffer.destroy();litBindings.clear();for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;clearInterval(environmentTimer);environment=null;environmentBinds.clear();document.querySelector("#environment-status").textContent="Default preview";}
-  function setTextureDemand(ids){textureDemand=new Set(ids);}
-  function textureStats(){return {bytes:textureBytes,budget:TEXTURE_BUDGET,resident:textures.size,required:batches.filter(b=>b.textureId&&b.buffer).length,missing:batches.filter(b=>b.textureId&&b.buffer&&!textures.has(b.textureId)).length,reduced:[...textures.values()].filter(t=>t.reduced).length,evictions:textureEvictions};}
+  function planFor(w,h,priority,old){
+    const count=textures.size-(old?1:0),capacity=Math.max(count+1,textureDemand.size,1);
+    const reserveEdge=capacity*128*128*4*1.34>budget()*.75?64:128;
+    return texturePlan(w,h,{used:textureBytes-(old?.bytes??0),count,priority,capacity,budget:budget(),reserveEdge});
+  }
+  function setTextureDemand(items){
+    textureDemand=new Set(items.map(a=>a.kind==='data'?'data:'+a.id:a.id));
+    const upgrades=[];
+    for(const a of items){
+      const t=textures.get(a.kind==='data'?'data:'+a.id:a.id);if(!t||!t.reduced)continue;
+      const plan=planFor(t.sw,t.sh,a.priority,t);
+      if(plan&&Math.max(plan.w,plan.h)>Math.max(t.w,t.h))upgrades.push({...a,edge:Math.min(desiredEdge(a.priority),Math.max(plan.w,plan.h))});
+    }
+    return upgrades.sort((a,b)=>a.priority-b.priority);
+  }
+  function textureStats(){return {bytes:textureBytes,budget:budget(),resident:textures.size,required:textureDemand.size,missing:[...textureDemand].filter(id=>!textures.has(id)).length,reduced:[...textures.values()].filter(t=>t.reduced).length,evictions:textureEvictions,fps:Math.round(fps)};}
   function setTexture(id,bitmap,alpha=true,priority=0){
-    if(textures.has(id))return [];
-    const evicted=[];
-    let plan=texturePlan(bitmap.width,bitmap.height,{used:textureBytes,count:textures.size,priority});
+    const previous=textures.get(id),evicted=[];
+    let plan=planFor(bitmap.width,bitmap.height,priority,previous);
+    if(previous&&(!plan||Math.max(plan.w,plan.h)<=Math.max(previous.w,previous.h)))return [];
     if(!plan){
-      // The visible set must never evict another visible texture. Only
-      // recycle textures no longer requested by the current scene.
+      // Never recycle a texture still required by the visible scene.
       for(const [old,t] of textures){
-        if(textureDemand.has(old)||terrainConfig?.textures.includes(old))continue;
+        if(textureDemand.has(old)||terrainConfig?.textures.includes(old)||old===id)continue;
         t.texture.destroy();textures.delete(old);textureBytes-=t.bytes;textureEvictions++;evicted.push(old);
-        plan=texturePlan(bitmap.width,bitmap.height,{used:textureBytes,count:textures.size,priority});
+        plan=planFor(bitmap.width,bitmap.height,priority,previous);
         if(plan)break;
       }
     }
     if(!plan)throw Error('Local GPU texture budget reached');
-    const {w,h,bytes,levels,reduced}=plan;
+    const {w,h,bytes,levels}=plan,sw=bitmap.sourceWidth??bitmap.width,sh=bitmap.sourceHeight??bitmap.height;
     const dataMap=id.startsWith('data:'),texFormat=dataMap?'rgba8unorm':'rgba8unorm-srgb',mip=dataMap?dataMipPipeline:mipPipeline;
     const usage=GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT;
     const texture=device.createTexture({size:[w,h],mipLevelCount:levels,format:texFormat,usage});
@@ -75,7 +92,8 @@ async function start() {
     }
     if(staging||levels>1)device.queue.submit([encoder.finish()]);
     staging?.destroy();
-    textures.set(id,{texture,view:texture.createView(),alpha,bytes,reduced});textureBytes+=bytes;
+    if(previous){previous.texture.destroy();textureBytes-=previous.bytes;environmentBinds.clear();}
+    textures.set(id,{texture,view:texture.createView(),alpha,bytes,w,h,sw,sh,reduced:w<sw||h<sh});textureBytes+=bytes;
     if(terrainConfig?.textures.includes(id))terrainBinding=null;invalidate();return evicted;
   }
   function setTerrainTextures(config,w,h){terrainConfig=config?{...config,w,h}:null;terrainBinding=null;invalidate();}
@@ -271,7 +289,7 @@ async function start() {
   function landBind(){if(!terrainConfig)return null;const t=terrainConfig,available=t.textures.map(id=>textures.get(id)?.view);if(!available.some(Boolean))return null;if(!terrainBinding){const first=available.find(Boolean);device.queue.writeBuffer(terrainUniform,0,new Float32Array([...t.start,...t.range,t.w,t.h,0,0]));terrainBinding=device.createBindGroup({layout:terrainLayout,entries:[{binding:0,resource:sampler},...available.map((view,i)=>({binding:i+1,resource:view||first})),{binding:5,resource:{buffer:terrainUniform}}]});}return terrainBinding;}
 
   let depth, width=0, height=0;
-  let scheduled=false;
+  let scheduled=false,lastDraw=0,fps=0;
   function viewState(w,h){
     const {yaw,pitch,distance,target}=camera;
     const dx=Math.cos(pitch)*Math.sin(yaw),dy=Math.sin(pitch),dz=Math.cos(pitch)*Math.cos(yaw);
@@ -281,6 +299,7 @@ async function start() {
   function draw() {
     scheduled=false;
     if (!alive) return;
+    const now=performance.now(),delta=now-lastDraw;if(delta>0&&delta<1000)fps=fps?fps*.85+150/delta:1000/delta;else fps=0;lastDraw=now;
     const dpr=Math.min(window.devicePixelRatio || 1,2)*Number(document.querySelector('#render-scale').value);
     const w=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientWidth*dpr)));
     const h=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientHeight*dpr)));
@@ -296,7 +315,7 @@ async function start() {
     const settings=sampleEnvironment(environment,seconds,liveHome?liveHome.target[1]-1:target[1]);
     const cloudView=textures.get('data:'+settings.cloud_id)?.view,normalView=textures.get('data:'+settings.normal_map)?.view;
     const sunView=textures.get(settings.sun_id)?.view,moonView=textures.get(settings.moon_id)?.view;
-    device.queue.writeBuffer(envUniform,0,packEnvironment(settings,[-cp*sy,-sp,-cp*cy,width/height,cy,0,-sy,0,-sp*sy,cp,-sp*cy,0,...eye,0],seconds,!!cloudView,!!normalView,!!sunView,!!moonView));
+    device.queue.writeBuffer(envUniform,0,packEnvironment(settings,[-cp*sy,-sp,-cp*cy,width/height,cy,0,-sy,0,-sp*sy,cp,-sp*cy,0,...eye,0],seconds,!!cloudView,!!normalView,!!sunView,!!moonView,envMode()==="compatible"));
     const encoder=device.createCommandEncoder();
     const colorView=context.getCurrentTexture().createView();
     const pass=encoder.beginRenderPass({
@@ -320,6 +339,7 @@ async function start() {
       composite.setPipeline(compositePipeline);composite.setBindGroup(0,compositeBinding);composite.draw(3);composite.end();
     }
     device.queue.submit([encoder.finish()]);
+    if(!framePending){framePending=true;device.queue.onSubmittedWorkDone().then(()=>{framePending=false;},()=>{framePending=false;});}
   }
   function invalidate(){ if (!scheduled && alive) {scheduled=true;requestAnimationFrame(draw);} }
   new ResizeObserver(invalidate).observe(canvas);
@@ -331,7 +351,11 @@ async function start() {
   canvas.addEventListener('keydown',e=>{const step=Math.max(0.4,camera.distance*0.025);const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
   document.querySelector('#water-visible').addEventListener('change',invalidate);
   document.querySelector('#overview').addEventListener('click',()=>{camera.target=[0,20,0];camera.distance=span*1.5;invalidate();});
-  document.querySelector('#render-scale').addEventListener('change',invalidate);
+  for(const id of ['render-scale','draw-distance','geometry-quality','camera-sensitivity','water-visible','bounds-visible','avatar-markers','follow-avatar','texture-memory','environment-mode','environment-rate']){
+    const el=document.getElementById(id),isCheck=el.type==='checkbox',key='eclipse.graphics.'+id;
+    try{const saved=localStorage.getItem(key);if(saved!==null){if(isCheck)el.checked=saved==='true';else if(el.tagName==='SELECT'){if([...el.options].some(o=>o.value===saved))el.value=saved;}else el.value=saved;}}catch{}
+    el.addEventListener('change',()=>{try{localStorage.setItem(key,isCheck?String(el.checked):el.value);}catch{}invalidate();});
+  }
   const workspace=initWorkspace({focusObject,moveCamera(action){if(action==='left')camera.yaw-=.15;else if(action==='right')camera.yaw+=.15;else if(action==='up')camera.pitch=Math.min(1.45,camera.pitch+.15);else if(action==='in')camera.distance=Math.max(3,camera.distance*.8);else if(action==='out')camera.distance=Math.min(span*6,camera.distance*1.25);invalidate();}});
   reset.addEventListener('click',()=>{initial();invalidate();});
   document.querySelector('#gpu').textContent='WebGPU · local GPU';
@@ -361,6 +385,7 @@ async function start() {
   activateLive(core,{viewState,uploadScene,uploadObjects,setWater,setEnvironment,setTexture,setTextureDemand,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});
+
 
 
 
