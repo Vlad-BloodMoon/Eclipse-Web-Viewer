@@ -4,7 +4,7 @@ import {JpxImage} from '../dist/j2k-codec.mjs';
 import {j2kHeader,decodeJ2K} from '../web/j2k.mjs';
 function fixture(mode,color,raw){
  const py='from PIL import Image; import sys,ast,io; b=io.BytesIO(); Image.new(sys.argv[1],(32,32),ast.literal_eval(sys.argv[2])).save(b,format="JPEG2000",no_jp2=sys.argv[3]=="true",irreversible=False); sys.stdout.buffer.write(b.getvalue())';
- const r=spawnSync('python',['-c',py,mode,color,String(raw)]);if(r.status!==0)throw Error(r.stderr.toString());return r.stdout;
+ const r=spawnSync('python',['-c',py,mode,color,String(raw)]);if(r.status!==0)throw Error(r.stderr.toString());return Uint8Array.from(r.stdout);
 }
 let count=0;
 for(const raw of [false,true])for(const [mode,color,expected] of [['RGB','(12,101,197)',[12,101,197,255]],['RGBA','(12,101,197,0)',[12,101,197,0]],['RGBA','(12,101,197,64)',[12,101,197,64]],['L','67',[67,67,67,255]]]){

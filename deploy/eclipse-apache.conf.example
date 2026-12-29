@@ -3,10 +3,10 @@
 # mod_headers, mod_alias, mod_mime and mod_reqtimeout. Keep HTTP vhost redirect.
 # Existing DocumentRoot /var/www/BloodMoon; deploy only static dist contents.
 RedirectMatch 308 ^/eclipse$ /eclipse/
-ProxyPreserveHost On
 ProxyPass "/eclipse/api/" "http://127.0.0.1:8765/api/" connectiontimeout=3 timeout=20 retry=0
 ProxyPassReverse "/eclipse/api/" "http://127.0.0.1:8765/api/"
 <Location "/eclipse/api/">
+    ProxyPreserveHost On
     LimitRequestBody 4096
     RequestHeader set X-Eclipse-Relay-Key "REPLACE_WITH_RANDOM_SECRET_32_PLUS"
     RequestHeader set X-Forwarded-Proto "https"
