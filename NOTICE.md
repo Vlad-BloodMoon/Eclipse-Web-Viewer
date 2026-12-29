@@ -40,3 +40,6 @@ Source pinned: https://github.com/Aurora-Viewer/Aurora-Viewer/tree/7077644ac363d
 
 
 Browser JPEG2000 decoder: jpeg2000 1.1.3, copyright notices retained in generated module, based on Mozilla Foundation code, Apache License 2.0. Upstream https://github.com/runk/jpeg2000 ; npm integrity locked in package-lock.json. Distribution includes licenses/jpeg2000-LICENCE. No remote codec CDN is contacted at runtime.
+
+
+Alpha 16: optional browser OpenJPEG WebAssembly decoder from pinned @cornerstonejs/codec-openjpeg 1.2.2 (MIT wrapper, OpenJPEG BSD-2-Clause); sources https://github.com/chafey/openjpegjs , https://github.com/cornerstonejs/codecs , https://github.com/uclouvain/openjpeg . Distribution includes licenses/openjpeg-wrapper-MIT.txt and licenses/openjpeg-BSD.txt. RGB/gray codestreams use native sub-resolution decoding when validated, with the original Apache-2.0 JS codec as fallback, including independent alpha channels. No remote runtime CDN. Emscripten glue adapted at build time to replace three dynamic embind factories with static closures, preserving the production CSP without unsafe-eval.

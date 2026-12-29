@@ -104,12 +104,13 @@ export function decodePbrMaterial(bytes){
 }
 
 export class AssetLoader {
- constructor(auth,onChange,onTexture,concurrency=4,rawTextures=false,cacheScope=null){this.disk=rawTextures&&cacheScope&&typeof indexedDB!=='undefined'?new LocalAssetCache(cacheScope):null;this.rawTextures=rawTextures;this.decoder=rawTextures?new TextureDecoder():null;this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(rawTextures?6:4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.materialBytes=0;this.resident=new Map();this.localDeferred=new Set();this.negative=new Map();this.lastDemand=new Set();this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.dataTextures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();this.bodyMs=0;this.bodyCount=0;this.materialDecodeMs=0;this.materialDecodeCount=0;this.jobLimit=this.concurrency+(rawTextures?this.decoder.lanes.length*2:0);this.networkActive=0;this.networkWait=[];this.rawInflight=new Map();this.rawMemory=new Map();this.rawBytes=0;this.decodedHits=0;this.upgrades=0;this.upgradeCandidates=[];this.upgradeAttempts=new Map();this.upgrading=false;}
+ constructor(auth,onChange,onTexture,concurrency=4,rawTextures=false,cacheScope=null,settings={}){this.disk=rawTextures&&cacheScope&&typeof indexedDB!=='undefined'?new LocalAssetCache(cacheScope,settings.cacheMiB):null;this.rawTextures=rawTextures;this.decoder=rawTextures?new TextureDecoder(settings.workers):null;this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(rawTextures?6:4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.materialBytes=0;this.resident=new Map();this.localDeferred=new Set();this.negative=new Map();this.lastDemand=new Set();this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.dataTextures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.requestedSince=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();this.bodyMs=0;this.bodyCount=0;this.materialDecodeMs=0;this.materialDecodeCount=0;this.jobLimit=this.concurrency+(rawTextures?this.decoder.lanes.length*2:0);this.networkActive=0;this.networkWait=[];this.rawInflight=new Map();this.rawMemory=new Map();this.rawPersisted=new Set();this.rawReuse=0;this.rawBytes=0;this.decodedHits=0;this.upgrades=0;this.upgradeCandidates=[];this.upgradeAttempts=new Map();this.upgrading=false;}
  map(kind){return kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:kind==='legacy'?this.legacy:kind==='pbr'?this.pbr:kind==='data'?this.dataTextures:this.textures;}
  request(kind,id,priority=0){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
    if(!['mesh','sculpt','legacy','pbr','texture','data'].includes(kind))return;
    const map=this.map(kind),key=kind+id;
+   if(!this.requestedSince.has(key))this.requestedSince.set(key,performance.now());
    const previous=this.desired.get(key);priority=Math.min(previous?.priority??Infinity,priority);this.desired.set(key,{kind,id,priority});if(this.retrying.has(key)||this.localDeferred.has(key))return;
    if(map.has(id))return;
    const queued=this.queue.get(key);
@@ -122,7 +123,9 @@ export class AssetLoader {
  endFrame(){for(const [key,item] of this.queue){if(item.frame!==this.frame){this.queue.delete(key);this.pending.delete(key);}}
    const demandChanged=this.desired.size!==this.lastDemand.size||[...this.desired.keys()].some(k=>!this.lastDemand.has(k));
    if(demandChanged){for(const key of this.localDeferred){this.localDeferred.delete(key);const want=this.desired.get(key);if(want)this.request(want.kind,want.id,want.priority);}}
-   this.lastDemand=new Set(this.desired.keys());this.schedule();
+   this.lastDemand=new Set(this.desired.keys());
+   for(const key of this.requestedSince.keys())if(!this.desired.has(key))this.requestedSince.delete(key);
+   this.schedule();
  }
  // Resident budgets, not lifetime asset quotas. Only evict resources outside
  // the current demand set; notify the scene worker to actually release memory.
@@ -145,13 +148,14 @@ export class AssetLoader {
    while(this.negative.size>1024){const old=this.negative.keys().next().value,entry=this.negative.get(old);this.negative.delete(old);this.map(entry.kind).delete(entry.id);this.onChange(entry.kind,entry.id);}
  }
 
+ score(item,now=performance.now()){return item.priority-Math.min(120,Math.max(0,now-(this.requestedSince.get(item.key??item.kind+item.id)??now))*0.003);}
  refill(){
    if(this.queue.size>this.concurrency)return;
    const missing=[];
    for(const [key,item] of this.desired){
      if(!this.pending.has(key)&&!this.retrying.has(key)&&!this.localDeferred.has(key)&&!this.map(item.kind).has(item.id))missing.push(item);
    }
-   missing.sort((a,b)=>a.priority-b.priority);
+   const now=performance.now();missing.sort((a,b)=>this.score(a,now)-this.score(b,now));
    for(const item of missing.slice(0,Math.max(0,2048-this.pending.size))){
      const key=item.kind+item.id;this.pending.add(key);this.queue.set(key,{...item,key,frame:this.frame});
    }
@@ -161,12 +165,12 @@ export class AssetLoader {
    if(performance.now()<this.pauseUntil){if(!this.pauseTimer)this.pauseTimer=setTimeout(()=>{this.pauseTimer=0;this.schedule();},Math.max(1,this.pauseUntil-performance.now()));return;}
    if(!this.closed&&this.active<this.jobLimit)this.refill();
    while(!this.closed&&this.active<this.jobLimit&&this.queue.size){
-     let next,geometry,base,material;
+     let next,geometry,base,material;const now=performance.now(),score=item=>this.score(item,now);
      for(const item of this.queue.values()){
-       if(!next||item.priority<next.priority)next=item;
-       if(['mesh','sculpt'].includes(item.kind)&&(!geometry||item.priority<geometry.priority))geometry=item;
-       if(item.kind==='texture'&&(!base||item.priority<base.priority))base=item;
-       if(['legacy','pbr'].includes(item.kind)&&(!material||item.priority<material.priority))material=item;
+       if(!next||score(item)<score(next))next=item;
+       if(['mesh','sculpt'].includes(item.kind)&&(!geometry||score(item)<score(geometry)))geometry=item;
+       if(item.kind==='texture'&&(!base||score(item)<score(base)))base=item;
+       if(['legacy','pbr'].includes(item.kind)&&(!material||score(item)<score(material)))material=item;
      }
      const kinds=[...this.inflight.keys()];
      if(next.priority>-1000&&this.active){
@@ -211,12 +215,13 @@ export class AssetLoader {
  async rawAsset(kind,id){
    const image=['texture','sculpt','data'].includes(kind),key=image?'image'+id:kind+id;
    const resident=this.rawMemory.get(key);
-   if(resident){this.rawMemory.delete(key);this.rawMemory.set(key,resident);return resident.slice(0);}
+   if(resident){this.rawReuse++;this.rawMemory.delete(key);this.rawMemory.set(key,resident);return resident.slice(0);}
    let pending=this.rawInflight.get(key);
+   if(pending)this.rawReuse++;
    if(!pending){
      pending=(async()=>{
        const cached=kind!=='legacy'&&this.disk?await this.disk.get(kind,id):null;
-       if(cached)return cached;
+       if(cached){this.rawPersisted.add(key);return cached;}
        await this.networkSlot();
        try{return await this.readBody(await this.networkResponse(kind,id));}
        finally{this.releaseNetwork();}
@@ -231,6 +236,10 @@ export class AssetLoader {
      }
      return raw.slice(0);
    }finally{if(this.rawInflight.get(key)===pending)this.rawInflight.delete(key);}
+ }
+ persistRaw(kind,id,buffer){
+   const key=['texture','sculpt','data'].includes(kind)?'image'+id:kind+id;
+   if(this.disk&&buffer&&!this.rawPersisted.has(key)){this.rawPersisted.add(key);this.disk.put(kind,id,buffer);}
  }
  async showDecoded(kind,id,result){
    if(this.closed)return;
@@ -248,10 +257,10 @@ export class AssetLoader {
    const key=item.kind+item.id+':'+item.edge;this.upgradeAttempts.set(key,true);this.upgrading=true;
    try{
      const raw=await this.rawAsset(item.kind,item.id),saved=this.disk?raw.slice(0):null;
-     const decoded=await this.decoder.decode(item.kind,raw,item.edge);
+     const decoded=await this.decoder.decode(item.kind,raw,item.edge,item.priority);
      if(this.closed||!this.desired.has(item.kind+item.id))return;
      await this.showDecoded(item.kind,item.id,decoded);this.upgrades++;
-     if(this.disk){if(saved)this.disk.put(item.kind,item.id,saved);const packed=packDecoded(decoded);if(packed)this.disk.put('decoded-'+item.kind,item.id,packed);}
+     if(this.disk){if(saved)this.persistRaw(item.kind,item.id,saved);const packed=packDecoded(decoded);if(packed)this.disk.put('decoded-'+item.kind,item.id,packed);}
    }catch{/* Keep the already visible lower-quality image. */}
    finally{this.upgrading=false;if(!this.closed)this.schedule();}
  }
@@ -262,11 +271,11 @@ export class AssetLoader {
      if(stored){this.decodedHits++;await this.showDecoded(kind,id,stored);return;}
      const raw=await this.rawAsset(kind,id),saved=this.disk?raw.slice(0):null;
      const edge=kind==='sculpt'?128:desiredEdge(this.desired.get(kind+id)?.priority??100);
-     const result=await this.decoder.decode(kind,raw,edge);
+     const result=await this.decoder.decode(kind,raw,edge,this.desired.get(kind+id)?.priority??100);
      if(this.closed)return;
      // Persist the decoded record before transferring a sculpt buffer to the scene.
      const packed=this.disk?packDecoded(result):null;
-     if(saved)this.disk.put(kind,id,saved);
+     if(saved)this.persistRaw(kind,id,saved);
      if(packed)this.disk.put('decoded-'+kind,id,packed);
      await this.showDecoded(kind,id,result);return;
    }
@@ -280,10 +289,10 @@ export class AssetLoader {
      try{data=kind==='legacy'?await decodeLegacyMaterial(bytes,id):decodePbrMaterial(bytes);}
      catch(error){const msg=String(error.message??'');error.materialReason=error instanceof SyntaxError?'JSON syntax':/^(Invalid |Unsupported |Trailing |Truncated |Excess |Material |Compressed )/.test(msg)&&msg.length<80?msg:'material decode';throw error;}
      finally{this.materialDecodeMs+=performance.now()-start;this.materialDecodeCount++;}
-     if(kind==='pbr'&&this.disk&&!cached&&!this.closed)this.disk.put(kind,id,raw);
+     if(kind==='pbr'&&this.disk&&!cached&&!this.closed)this.persistRaw(kind,id,raw);
      if(!this.closed)this.storeResident(kind,id,data,Math.max(1024,bytes.byteLength*4));
    }else if(kind==='mesh'){
-     const raw=await this.readBody(response),data=await decodeMesh(new Uint8Array(raw));if(this.disk&&!cached&&!this.closed)this.disk.put(kind,id,raw);if(!this.closed){const bytes=[data,...data.alternatives].reduce((total,level)=>total+level.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+(f.normals?.byteLength??0)+f.uv.byteLength+f.indices.byteLength:0),0),0);this.storeResident(kind,id,data,bytes);}
+     const raw=await this.readBody(response),data=await decodeMesh(new Uint8Array(raw));if(this.disk&&!cached&&!this.closed)this.persistRaw(kind,id,raw);if(!this.closed){const bytes=[data,...data.alternatives].reduce((total,level)=>total+level.faces.reduce((sum,f)=>sum+(f?f.positions.byteLength+(f.normals?.byteLength??0)+f.uv.byteLength+f.indices.byteLength:0),0),0);this.storeResident(kind,id,data,bytes);}
    }else if(kind==='sculpt'){
      const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
      try{if(!this.closed){const ratio=Math.min(1,128/Math.max(bitmap.width,bitmap.height)),w=Math.max(2,Math.round(bitmap.width*ratio)),h=Math.max(2,Math.round(bitmap.height*ratio)),canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,0,0,w,h);this.storeResident(kind,id,{width:w,height:h,pixels:ctx.getImageData(0,0,w,h).data},w*h*4);}}finally{bitmap.close();}
@@ -292,7 +301,7 @@ export class AssetLoader {
      try{if(!this.closed){const gpuId=kind==='data'?'data:'+id:id;const evicted=await this.onTexture(gpuId,bitmap,response.headers.get("X-Texture-Alpha")!=="opaque",this.desired.get(kind+id)?.priority??100);if(!this.closed){for(const old of evicted??[]){if(old.startsWith('data:'))this.dataTextures.delete(old.slice(5));else this.textures.delete(old);}this.map(kind).set(id,true);}}}finally{bitmap.close();}
    }
  }
- stop(){this.closed=true;for(const waiter of this.networkWait)waiter.reject(Error('Asset loader closed'));this.networkWait=[];this.rawMemory.clear();this.rawBytes=0;this.rawInflight.clear();this.upgradeCandidates=[];this.decoder?.stop();this.disk?.stop();clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.resident.clear();this.localDeferred.clear();this.negative.clear();this.lastDemand.clear();this.retried.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();this.dataTextures.clear();this.legacy.clear();this.pbr.clear();}
+ stop(){this.closed=true;for(const waiter of this.networkWait)waiter.reject(Error('Asset loader closed'));this.networkWait=[];this.rawMemory.clear();this.rawBytes=0;this.rawInflight.clear();this.rawPersisted.clear();this.upgradeCandidates=[];this.decoder?.stop();this.disk?.stop();clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.requestedSince.clear();this.resident.clear();this.localDeferred.clear();this.negative.clear();this.lastDemand.clear();this.retried.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();this.dataTextures.clear();this.legacy.clear();this.pbr.clear();}
 }
 
 

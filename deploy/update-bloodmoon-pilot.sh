@@ -11,7 +11,7 @@ unit=eclipse-relay.service
 for d in "$site" "$gateway"; do [[ -d $d && ! -L $d ]] || { echo "Existing pilot missing: $d" >&2; exit 1; }; done
 [[ -f /etc/apache2/eclipse-pilot.conf && -f /etc/eclipse-relay/relay.env ]] || exit 1
 systemctl is-active --quiet "$unit"
-for f in dist/index.html dist/viewer.mjs dist/assets.mjs dist/eclipse_core.wasm dist/j2k-codec.mjs gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py; do [[ -s $f ]] || { echo "Missing or empty: $f" >&2; exit 1; }; done
+for f in dist/index.html dist/viewer.mjs dist/assets.mjs dist/eclipse_core.wasm dist/j2k-codec.mjs dist/openjpeg-codec.mjs dist/openjpegwasm_decode.wasm gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py; do [[ -s $f ]] || { echo "Missing or empty: $f" >&2; exit 1; }; done
 exec 9>/run/lock/eclipse-pilot-update.lock
 flock -n 9 || { echo "Another update is running" >&2; exit 1; }
 backup=$(mktemp -d /var/backups/eclipse-pilot-XXXXXXXX)
@@ -54,7 +54,7 @@ mv "$gateway" "$gwstage/old"; swapped_gateway=1
 mv "$gwstage/new" "$gateway"
 systemctl start "$unit"
 systemctl is-active --quiet "$unit"
-curl --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 --max-time 10 --resolve bloodmoonpack.com:443:127.0.0.1 'https://bloodmoonpack.com/eclipse/api/config' | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["publicRelay"] and j["rawTextures"] and j["assetConcurrency"]==6 and j["gateway"]=="world-alpha-15"; print("Eclipse HTTPS relay config OK (6 transfers)")'
+curl --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 --max-time 10 --resolve bloodmoonpack.com:443:127.0.0.1 'https://bloodmoonpack.com/eclipse/api/config' | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["publicRelay"] and j["rawTextures"] and j["assetConcurrency"]==6 and j["gateway"]=="world-alpha-16"; print("Eclipse HTTPS relay config OK (6 transfers)")'
 curl --fail --silent --show-error --max-time 10 --resolve bloodmoonpack.com:443:127.0.0.1 'https://bloodmoonpack.com/eclipse/' -o /dev/null
 echo "Pilot updated: https://bloodmoonpack.com/eclipse/"
 echo "Previous code backed up (root only): $backup"

@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Relay client fixture</title><script type="module">
+<!doctype html><meta charset="utf-8"><title>Relay client fixture</title><script type="module" nonce="eclipse-fixture">
 import {TextureDecoder} from '../dist/texture-client.mjs';
 import {AssetLoader} from '../dist/assets.mjs';
 import {packDecoded,unpackDecoded} from '../dist/decoded-cache.mjs';
@@ -9,6 +9,10 @@ try{
  const [image,second]=await Promise.all([decoder.decode('data',bytes.slice().buffer),decoder.decode('texture',bytes.slice().buffer)]);
  if(second.width!==32||decoder.completed!==2||decoder.lanes.some(l=>!l.worker))throw Error('Parallel worker pool failed');
  if(image.width!==32||image.height!==32||image.pixels.slice(0,4).join(',')!=='12,101,197,0')throw Error('Worker lost independent alpha channels');
+ const rgb=Uint8Array.from(atob('/0//UQAvAAAAAAEAAAAAgAAAAAAAAAAAAAABAAAAAIAAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAAAAEABQQEAAH/XAATQEBISFBISFBISFBISFBISFD/ZAAlAAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAABQAAH/k8+0QBFQU8ORIAGEeYpxH3KaJCXD5xQRUFO40QABhIR/z7RAFABcpeypAAAwjnH+P0U4R4CAgICAgICAgICAgICAgP/Z'),c=>c.charCodeAt(0));
+ const reduced=await decoder.decode('texture',rgb.buffer,64);
+ if(reduced.codec!=='openjpeg'||reduced.reduce!==2||reduced.width!==64||reduced.height!==32||reduced.sourceWidth!==256||reduced.pixels.slice(0,4).join(',')!=='12,101,197,255')throw Error('OpenJPEG sub-resolution worker did not run correctly: '+JSON.stringify({codec:reduced.codec,reduce:reduced.reduce,width:reduced.width,height:reduced.height,pixel:reduced.pixels.slice(0,4)}));
+ if(decoder.backends.openjpeg!==1||decoder.backends.javascript!==2)throw Error('Codec counters incorrect');
  const a=new LocalAssetCache('grid|a'),b=new LocalAssetCache('grid|b'),id='a'.repeat(32);
  await a.put('texture',id,bytes.buffer);
  const cached=await a.get('data',id);
@@ -34,7 +38,7 @@ try{
   if(warm.decoder.completed!==0||warm.decodedHits!==1||calls!==1||uploads!==2)throw Error('Warm reconnect re-decoded or downloaded asset');
  }finally{globalThis.fetch=originalFetch;cold?.stop();warm?.stop();}
  a.stop();b.stop();await new Promise(r=>setTimeout(r,100));await clearAssetCache();
- result={ok:true,message:'Browser worker decoded RGBA including zero alpha; IndexedDB raw/decoded isolation, deletion, cold decode and warm no-download/no-decode reconnect passed'};
+ result={ok:true,message:'Browser worker OpenJPEG native reduced RGB and JS RGBA including zero alpha; IndexedDB raw/decoded isolation, deletion, cold decode and warm no-download/no-decode reconnect passed'};
 }catch(e){result={ok:false,message:String(e.stack??e)};}finally{decoder.stop();}
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>

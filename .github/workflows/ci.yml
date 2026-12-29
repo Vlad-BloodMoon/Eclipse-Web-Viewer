@@ -37,7 +37,7 @@ jobs:
       - name: Verify terrain decoding and browser WASM imports
         run: node scripts/test-terrain.mjs
       - name: Test browser-side JPEG2000 decoding
-        run: node scripts/test-j2k.mjs
+        run: node --disallow-code-generation-from-strings scripts/test-j2k.mjs
       - name: Test real browser texture worker and private local cache
         run: python3 scripts/test-webgpu-materials.py --relay-client
       - name: Verify the built viewer starts and renders its first offscreen GPU frame
@@ -54,6 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Render object material alpha fixtures in Chrome (software WebGPU)
         run: python3 scripts/test-webgpu-materials.py
+
 
 
 

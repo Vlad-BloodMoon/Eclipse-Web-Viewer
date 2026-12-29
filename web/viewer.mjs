@@ -351,7 +351,7 @@ async function start() {
   canvas.addEventListener('keydown',e=>{const step=Math.max(0.4,camera.distance*0.025);const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
   document.querySelector('#water-visible').addEventListener('change',invalidate);
   document.querySelector('#overview').addEventListener('click',()=>{camera.target=[0,20,0];camera.distance=span*1.5;invalidate();});
-  for(const id of ['render-scale','draw-distance','geometry-quality','camera-sensitivity','water-visible','bounds-visible','avatar-markers','follow-avatar','texture-memory','environment-mode','environment-rate']){
+  for(const id of ['render-scale','draw-distance','geometry-quality','camera-sensitivity','water-visible','bounds-visible','avatar-markers','follow-avatar','texture-memory','asset-cache-size','decode-workers','environment-mode','environment-rate']){
     const el=document.getElementById(id),isCheck=el.type==='checkbox',key='eclipse.graphics.'+id;
     try{const saved=localStorage.getItem(key);if(saved!==null){if(isCheck)el.checked=saved==='true';else if(el.tagName==='SELECT'){if([...el.options].some(o=>o.value===saved))el.value=saved;}else el.value=saved;}}catch{}
     el.addEventListener('change',()=>{try{localStorage.setItem(key,isCheck?String(el.checked):el.value);}catch{}invalidate();});

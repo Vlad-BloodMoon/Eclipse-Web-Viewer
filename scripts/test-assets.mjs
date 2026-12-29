@@ -262,3 +262,22 @@ assert.deepEqual([...unpackDecoded(record).pixels],[1,2,3,0,4,5,6,255]);
 assert.equal(unpackDecoded(record).sourceWidth,4);
 assert.equal(unpackDecoded(record.slice(0,-1)),null);
 console.log('Decoded image cache record and bounds passed');
+
+// Shared image IDs use a single compressed transfer across RGB/data/sculpt
+// roles, and the increased local job count never increases network concurrency.
+{
+ const {AssetLoader}=await import('../web/assets.mjs');
+ const a=new AssetLoader({},()=>{},()=>[],6,true,null,{workers:4});
+ let requests=0,peak=0;
+ a.networkResponse=async()=>{requests++;peak=Math.max(peak,a.networkActive);await new Promise(r=>setTimeout(r,3));return new Response(Uint8Array.of(1,2,3));};
+ const uuid='a'.repeat(32);
+ const results=await Promise.all([a.rawAsset('texture',uuid),a.rawAsset('data',uuid),a.rawAsset('sculpt',uuid),...Array.from({length:10},(_,i)=>a.rawAsset('texture',i.toString(16).padStart(32,'b')))]);
+ assert.equal(requests,11);assert.ok(peak<=6);assert.equal(a.networkActive,0);
+ assert.deepEqual([...new Uint8Array(results[0])],[1,2,3]);
+ let writes=0;a.disk={put(){writes++;},stop(){}};
+ a.persistRaw('texture',uuid,results[0]);a.persistRaw('data',uuid,results[1]);assert.equal(writes,1);
+ a.requestedSince.set('texture'+uuid,performance.now()-60000);
+ assert.ok(a.score({kind:'texture',id:uuid,priority:100})<a.score({kind:'texture',id:'c'.repeat(32),priority:10}));
+ a.stop();
+ console.log('Shared image coalescing, six-transfer hard cap, single cache write and queue aging passed');
+}

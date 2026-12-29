@@ -17,6 +17,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not 0<n<=8192: self.send_error(400);return
         result.update(json.loads(self.rfile.read(n)))
         self.send_response(204);self.end_headers();done.set()
+    def end_headers(self):
+        if '--relay-client' in sys.argv:
+            self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'nonce-eclipse-fixture'; worker-src 'self'; connect-src 'self'")
+        super().end_headers()
     def log_message(self,*args): pass
 with http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(root))) as server, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile, tempfile.TemporaryFile() as logs:
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -42,5 +46,6 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,d
         # the parent exits. Do not turn a verified shader result into a failed
         # test because of a temporary directory cleanup race.
         time.sleep(.25)
+
 
 
