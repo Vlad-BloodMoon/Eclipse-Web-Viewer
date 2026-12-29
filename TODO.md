@@ -1,6 +1,6 @@
 # TODO — Eclipse Web Viewer
 
-**Dernière mise à jour : 28 décembre 2026 — World Alpha 12.**  
+**Dernière mise à jour : 29 décembre 2026 — World Alpha 12, développement interne LLVolume.**  
 **Ce fichier est la source de vérité pour reprendre le développement dans chaque nouveau chat.**
 
 ## 1. Objectif et ordre des phases
@@ -169,12 +169,12 @@ Pour chaque tâche : identifier le comportement de référence, lire le code exi
 
 ### Travail interne en cours — moteur de géométrie LLVolume
 
-Portage existant identifié dans Aurora (révision 7077644ac363dd1e0d289d390a2fd17e0941f577). Import direct des modules Rust de géométrie/sculpt et tests amont avec notices, plutôt que réécriture indépendante : profils/chemins, déformations, face IDs/UV, normales, sculpt map topologie, LOD. ABI WASM bornée et cache LRU local ; worker de scène branché sur ce moteur, normales des assets mesh conservées. Les tests Node existants passent localement ; Rust/WASM et fixtures du nouveau pont à confirmer en CI (Rust absent de l'environnement local). Géométrie flexible au repos uniquement, simulation dynamique non branchée. Pas de validation graphique réelle à ce stade. Ne pas solliciter un test mainteneur avant les lots 1–3.
+Portage existant identifié dans Aurora (révision 7077644ac363dd1e0d289d390a2fd17e0941f577). Import direct des modules Rust de géométrie/sculpt et tests amont avec notices, plutôt que réécriture indépendante : profils/chemins, déformations, face IDs/UV, normales, sculpt map topologie, LOD. ABI WASM bornée et cache LRU local ; worker de scène branché sur ce moteur, normales des assets mesh conservées. Les tests Node locaux et la CI du commit [a9a50db](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/a9a50db234cde1af0e2dc66dcac7bba538045caa) passent : 43 tests Rust, 14 tests Python et tests Node sur le vrai WASM compilé (formes courbes/creuses/coupées/déformées, faces, normales, UV, sculpt rectangulaire et miroir, cache et intégration scène). Projection planaire LLFace avec échelle non uniforme vérifiée. [CI #52311128529](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52311128529), [Windows #52311128612](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52311128612), [Pages #52311128485](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52311128485) réussis. Artifact Windows vérifié, interne uniquement : aucune nouvelle livraison utilisateur. Géométrie flexible au repos uniquement, simulation dynamique non branchée. Pas de validation graphique réelle à ce stade. Ne pas solliciter un test mainteneur avant les lots 1–3.
 
 ## 5. Prochaine action concrète
 
-1. Repartir du code Alpha 12 sur main, CI verte ; ne pas redemander les tests Alpha 11/12.
-2. Priorité GEO-04/UP-06 : vérifier le port LLVolume Aurora via les tests natifs et le pont WASM, compléter simulation flexible, linksets et fixtures de référence. Corriger les résultats non conformes avant de déclarer la géométrie complète.
+1. Repartir de main avec LLVolume intégré (commit technique a9a50db, CI verte) ; ne pas redemander les tests Alpha 11/12.
+2. Priorité REN-01/02/07/08 : matériaux réels par face. Références OpenSim `MaterialsModule.cs` (CAP RenderMaterials, POST XML LLSD avec tableau d’UUID binaires compressé dans `Zipped`, réponse ID/Material), `SOPMaterial.cs` (NormMap/SpecMap et alpha), `GetAssetsHandler.cs` (ViewerAsset `material_id`). Références Firestorm `llmaterialmgr.cpp`, `llmaterial.cpp`, `llgltfmateriallist.cpp` (enveloppe LLSD et JSON glTF, overrides). Vérifier formats exacts, limiter les requêtes, dédupliquer/cache local et tester les shaders avec fixtures ; ne pas simuler les propriétés absentes. Compléter aussi GEO-04/06 (simulation flexible dynamique, linksets, LOD et comparaison visuelle), sans déclarer la géométrie complète sur la seule foi de la CI.
 3. Dans le même cycle de livraison, compléter les matériaux legacy/PBR, alpha et éclairage ainsi que l'environnement terrain/eau/EEP (lots 2/3). Corriger les erreurs d'assets par catégorie et contrôler budgets/performances en continu.
 4. Mettre en place les tests automatiques de rendu WebGPU et la comparaison de scènes reproductibles. Poursuivre les commits et CI internes jusqu'au seuil de livraison, sans sollicitation systématique du mainteneur.
 5. Présenter un seul build Windows vérifié lorsque les trois lots sont prêts pour une validation terrain significative, ou expliquer précisément un blocage nécessitant son intervention. Préparer alors un test froid/chaud et comparatif Firestorm, groupé. Les avatars suivent ; ne pas décorer l'interface en attendant.
@@ -219,7 +219,7 @@ Format d'entrée : date | upstream/version/commit | changement | pertinence Open
 
 | 28/12/2026 — méthode | Décision mainteneur : arrêter les micro-livraisons utilisateur | Documentation uniquement ; aucun nouveau build demandé | Lots géométrie, matériaux, environnement ensemble avant prochaine validation |
 
-| 28/12/2026 — géométrie interne | Import Rust Aurora LLVolume, bridge WASM, cache borné, normales mesh et sculpties | Node local OK ; validation Rust/WASM CI à confirmer ; aucun test utilisateur demandé | Poursuivre les lots 1–3 |
+| 29/12/2026 — géométrie interne | Commit a9a50db : import Rust Aurora LLVolume, bridge WASM, cache borné, normales mesh et sculpties, UV planaires | 43 tests Rust, 14 Python, Node et WASM OK ; CI/Windows/Pages réussis ; GPU et Sandbox_BM non vérifiés ; aucun test utilisateur demandé | Matériaux legacy/PBR, environnement et validation GPU ; compléter linksets/flexible |
 
 **Règle de fin de session :** mettre à jour ce journal et la checklist dans le même dépôt. Les prochains chats ne doivent pas dépendre de la mémoire de conversation.
 
