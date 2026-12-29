@@ -8,7 +8,7 @@ result={}
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path=='/dist/index.html?startup=1' and '--startup' in sys.argv:
-            html=(root/'dist/index.html').read_text()+(root/'scripts/test-viewer-startup.html').read_text()
+            html=(root/'dist/index.html').read_text().replace('</head>',(root/'scripts/test-viewer-startup.html').read_text()+'</head>',1)
             b=html.encode();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
         else: super().do_GET()
     def do_POST(self):

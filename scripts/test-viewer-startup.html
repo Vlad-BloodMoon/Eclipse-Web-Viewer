@@ -1,18 +1,52 @@
+<script>
+// Chrome software WebGPU can execute render passes on hosted runners, but its
+// shared-image compositor cannot present a WebGPU canvas. Substitute ONLY
+// the swapchain with a real, readable GPU texture in this test fixture.
+// Production HTML/JS and every renderer pipeline are unchanged.
+const startupGPU={device:null,texture:null,size:null,format:null,frames:0};
+const realContext=HTMLCanvasElement.prototype.getContext;
+HTMLCanvasElement.prototype.getContext=function(kind,...args){
+ if(kind!=='webgpu')return realContext.call(this,kind,...args);
+ const canvas=this;
+ return {
+  configure({device,format}){startupGPU.device=device;startupGPU.format=format;},
+  getCurrentTexture(){
+   const w=canvas.width,h=canvas.height;
+   if(!startupGPU.texture||startupGPU.size[0]!==w||startupGPU.size[1]!==h){
+    startupGPU.texture?.destroy();startupGPU.size=[w,h];
+    startupGPU.texture=startupGPU.device.createTexture({size:[w,h],format:startupGPU.format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+   }
+   startupGPU.frames++;return startupGPU.texture;
+  }
+ };
+};
+</script>
 <script type="module">
 const resultNode=document.createElement('pre');resultNode.hidden=true;document.body.append(resultNode);
 let result={ok:false,message:'Viewer timeout'};
-for(let i=0;i<120;i++){
- await new Promise(resolve=>setTimeout(resolve,250));
- const doc=document,canvas=doc?.querySelector('#scene'),status=doc?.querySelector('#status')?.textContent??'';
- if(status.includes('Terrain decoded in the browser')&&canvas?.width>=100&&doc.querySelector('#gpu')?.textContent.includes('WebGPU')){
-  // Wait for the first draw and asynchronous device error reporting.
-  await new Promise(resolve=>setTimeout(resolve,1000));
-  const final=doc.querySelector('#status')?.textContent??'';
-  result={ok:final.includes('Terrain decoded in the browser'),message:'Built viewer first frame: '+final};break;
+try{
+ for(let i=0;i<120;i++){
+  await new Promise(resolve=>setTimeout(resolve,250));
+  const status=document.querySelector('#status')?.textContent??'';
+  if(status.includes('Terrain decoded in the browser')&&startupGPU.frames>0&&startupGPU.size?.[0]>=100){
+   await new Promise(resolve=>setTimeout(resolve,500));
+   const final=document.querySelector('#status')?.textContent??'';
+   if(!final.includes('Terrain decoded in the browser'))throw Error(final);
+   const {device,texture,size:[w,h]}=startupGPU;
+   const read=device.createBuffer({size:512,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+   const enc=device.createCommandEncoder();
+   enc.copyTextureToBuffer({texture,origin:[Math.floor(w/2),Math.floor(h*.12),0]},{buffer:read,bytesPerRow:256},[1,1]);
+   enc.copyTextureToBuffer({texture,origin:[Math.floor(w/2),Math.floor(h*.65),0]},{buffer:read,offset:256,bytesPerRow:256},[1,1]);
+   device.queue.submit([enc.finish()]);await read.mapAsync(GPUMapMode.READ);
+   const bytes=new Uint8Array(read.getMappedRange()),a=[...bytes.slice(0,4)],b=[...bytes.slice(256,260)];
+   read.unmap();read.destroy();
+   if(a[3]!==255||b[3]!==255||a.slice(0,3).every((v,j)=>v===b[j]))throw Error('First frame not rendered: '+JSON.stringify([a,b]));
+   result={ok:true,message:'Built viewer first offscreen GPU frame: '+final+'; distinct sky/terrain pixels '+JSON.stringify([a,b])};break;
+  }
+  if(status.includes('WebGPU error')||status.includes('before initialization')||status.includes('GPU device lost'))throw Error(status);
+  result.message='Viewer startup timeout: '+status;
  }
- if(status.includes('WebGPU error')||status.includes('before initialization')||status.includes('GPU device lost')){result.message=status;break;}
- result.message='Viewer startup timeout: '+status;
-}
+}catch(error){result={ok:false,message:String(error.stack??error)};}
 resultNode.textContent=JSON.stringify(result);
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>

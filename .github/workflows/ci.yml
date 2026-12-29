@@ -36,7 +36,7 @@ jobs:
         run: bash scripts/build.sh
       - name: Verify terrain decoding and browser WASM imports
         run: node scripts/test-terrain.mjs
-      - name: Verify the built viewer starts and renders its first frame
+      - name: Verify the built viewer starts and renders its first offscreen GPU frame
         run: python3 scripts/test-webgpu-materials.py --startup
       - uses: actions/upload-artifact@v4
         with:
