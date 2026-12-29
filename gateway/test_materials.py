@@ -39,3 +39,14 @@ class MaterialTests(unittest.TestCase):
     def test_negotiate_only_named_cap(self):
         data=b'<llsd><map><key>RenderMaterials</key><uri>http://127.0.0.1:8000/materials</uri><key>Other</key><uri>http://example.org/</uri></map></llsd>'
         self.assertEqual(parse_caps(data),{'RenderMaterials':'http://127.0.0.1:8000/materials'})
+
+
+    def test_numeric_texture_channels_preserved_at_zero_alpha(self):
+        import io
+        from PIL import Image
+        from assets import texture_png
+        raw=io.BytesIO()
+        Image.new('RGBA',(2048,2),(220,80,40,0)).save(raw,format='PNG')
+        out=Image.open(io.BytesIO(texture_png(raw.getvalue(),data_map=True)))
+        self.assertEqual(out.size,(1024,1))
+        self.assertEqual(out.getpixel((0,0)),(220,80,40,0))

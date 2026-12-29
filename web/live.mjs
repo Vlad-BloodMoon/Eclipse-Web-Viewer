@@ -74,7 +74,7 @@ export async function activateLive(core, callbacks) {
       callbacks.workspace.updateWorld({items:data.items,width:active.width,height:active.height,pos,agent:active.agent,region});
       loader?.beginFrame();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
       for(const {kind,id,priority} of data.requests)loader?.request(kind,id,priority);
-      callbacks.setTextureDemand([...loader?.desired.values()??[]].filter(a=>a.kind==='texture').map(a=>a.id));
+      callbacks.setTextureDemand([...loader?.desired.values()??[]].filter(a=>a.kind==='texture'||a.kind==='data').map(a=>a.kind==='data'?'data:'+a.id:a.id));
       loader?.endFrame();
       const start=performance.now();callbacks.uploadObjects(data.result);uploadMs=Math.round(performance.now()-start);
     };
@@ -162,6 +162,7 @@ export async function activateLive(core, callbacks) {
     if(session)fetch('./api/logout',{method:'POST',headers:auth(),keepalive:true}).catch(()=>{});
   });
 }
+
 
 
 

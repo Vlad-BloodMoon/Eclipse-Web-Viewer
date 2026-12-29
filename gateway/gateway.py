@@ -277,7 +277,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except Exception: self.reply(502,{'error':'Asset fetch failed.'})
             else:
                 try:
-                    self.send_response(200); self.send_header('Content-Type','image/png' if kind in ('texture','sculpt') else 'application/octet-stream'); self.send_header('Content-Length',str(len(data)));
+                    self.send_response(200); self.send_header('Content-Type','image/png' if kind in ('texture','sculpt','data') else 'application/octet-stream'); self.send_header('Content-Length',str(len(data)));
                     if kind=='texture': self.send_header('X-Texture-Alpha',texture_alpha(data))
                     self.end_headers(); self.wfile.write(data)
                 except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError): pass
@@ -398,5 +398,6 @@ def main():
         server.server_close()
 
 if __name__=='__main__': main()
+
 
 

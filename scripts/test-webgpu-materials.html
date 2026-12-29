@@ -2,6 +2,7 @@
 <pre id="result">Running</pre>
 <script type="module">
 import {objectSurfaceWGSL} from '../web/materials.mjs';
+import {litSurfaceWGSL,materialUniform,LIT_STRIDE} from '../web/lit-materials.mjs';
 async function test(){
  const adapter=await navigator.gpu?.requestAdapter();
  if(!adapter)throw Error('No WebGPU adapter available');
@@ -49,9 +50,54 @@ async function test(){
  device.pushErrorScope('validation');
  for(const [name,...args] of cases){const expected=args.pop(),actual=await draw(...args);if(Math.abs(actual-expected)>1)throw Error(name+': '+actual+' != '+expected);}
  const error=await device.popErrorScope();if(error)throw Error(error.message);
- device.destroy();return cases.length+' real WebGPU shader pixel assertions passed';
+ const litChecks=await testLit(device,camera,read);
+ device.destroy();return cases.length+' alpha + '+litChecks+' lit material real WebGPU shader pixel assertions passed';
+}
+async function testLit(device,camera,read){
+ const shader=device.createShaderModule({code:litSurfaceWGSL});
+ const errors=(await shader.getCompilationInfo()).messages.filter(m=>m.type==='error');if(errors.length)throw Error(errors.map(e=>e.message).join('; '));
+ const vertex={module:shader,entryPoint:'vs',buffers:[{arrayStride:LIT_STRIDE*4,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x4'},{shaderLocation:2,offset:28,format:'float32x2'},{shaderLocation:3,offset:36,format:'float32x3'},{shaderLocation:4,offset:48,format:'float32x2'}]}]};
+ const pipeline=await device.createRenderPipelineAsync({layout:'auto',vertex,fragment:{module:shader,entryPoint:'fs',targets:[{format:'rgba8unorm'}]},primitive:{topology:'triangle-list'}});
+ const trans=await device.createRenderPipelineAsync({layout:'auto',vertex,fragment:{module:shader,entryPoint:'fsTrans',targets:[{format:'rgba16float'},{format:'r8unorm'}]},primitive:{topology:'triangle-list'}});
+ const buf=(size,usage)=>device.createBuffer({size,usage:usage|GPUBufferUsage.COPY_DST});
+ const param=buf(224,GPUBufferUsage.UNIFORM),env=buf(128,GPUBufferUsage.UNIFORM),vbuf=buf(3*LIT_STRIDE*4,GPUBufferUsage.VERTEX);
+ const envData=new Float32Array(32);envData.set([0,0,3,0],12);envData.set([.25,.25,.25,0],16);envData.set([.25,.25,.25,0],20);envData.set([0,0,1,1],24);
+ device.queue.writeBuffer(env,0,envData);
+ const tex=Array.from({length:5},(_,i)=>device.createTexture({size:[1,1],format:i===0||i===4?'rgba8unorm-srgb':'rgba8unorm',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING}));
+ const sampler=device.createSampler();
+ const output=device.createTexture({size:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+ const accum=device.createTexture({size:[1,1],format:'rgba16float',usage:GPUTextureUsage.RENDER_ATTACHMENT});
+ const reveal=device.createTexture({size:[1,1],format:'r8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+ function binds(p){return [[{binding:0,resource:{buffer:camera}}],[{binding:0,resource:sampler},...tex.map((t,i)=>({binding:i+1,resource:t.createView()}))],[{binding:0,resource:{buffer:param}}],[{binding:0,resource:{buffer:env}}]].map((entries,i)=>device.createBindGroup({layout:p.getBindGroupLayout(i),entries}));}
+ const regular=binds(pipeline),blend=binds(trans);
+ const pbr={kind:'pbr',metallic:0,roughness:.7,normalScale:1,occlusionStrength:1,emissiveFactor:[0,0,0],doubleSided:true};
+ const mapDefault=[[128,128,128,255],[128,128,255,255],[255,255,255,255],[255,255,255,255],[255,255,255,255]];
+ async function draw({m=pbr,flags=[false,false,false,false],map={},mode=5,cutoff=.5,opacity=1,transparent=false}={}){
+  device.queue.writeBuffer(param,0,materialUniform(m,{mode,cutoff},flags));
+  tex.forEach((t,i)=>device.queue.writeTexture({texture:t},new Uint8Array(map[i]??mapDefault[i]),{bytesPerRow:4},[1,1]));
+  const vertices=[[-1,-1,.5],[3,-1,.5],[-1,3,.5]].flatMap((p,i)=>[...p,1,1,1,opacity,.5,.5,0,0,1,...[[0,0],[2,0],[0,2]][i]]);
+  device.queue.writeBuffer(vbuf,0,new Float32Array(vertices));
+  const enc=device.createCommandEncoder(),attach=t=>({view:t.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:0}});
+  const pass=enc.beginRenderPass({colorAttachments:transparent?[attach(accum),attach(reveal)]:[attach(output)]});
+  pass.setPipeline(transparent?trans:pipeline);(transparent?blend:regular).forEach((b,i)=>pass.setBindGroup(i,b));pass.setVertexBuffer(0,vbuf);pass.draw(3);pass.end();
+  enc.copyTextureToBuffer({texture:transparent?reveal:output},{buffer:read,bytesPerRow:256},[1,1]);device.queue.submit([enc.finish()]);await read.mapAsync(GPUMapMode.READ);const a=Array.from(new Uint8Array(read.getMappedRange()).slice(0,4));read.unmap();return a;
+ }
+ device.pushErrorScope('validation');
+ let n=0;const check=(condition,name,values)=>{if(!condition)throw Error(name+': '+JSON.stringify(values));n++;};
+ const base=await draw();check(base[0]>25&&base[3]===255,'PBR diffuse baseline',base);
+ const flat=await draw({flags:[true,false,false,false]});check(Math.abs(flat[0]-base[0])<4,'flat UNORM normal', [base,flat]);
+ const tangent=await draw({flags:[true,false,false,false],map:{1:[255,128,128,255]}});check(tangent[0]<base[0]-15,'tangent normal reduces direct light',[base,tangent]);
+ const metallic=await draw({m:{...pbr,metallic:1,roughness:.25},flags:[false,true,false,false],map:{2:[255,128,255,255]}});check(Math.abs(metallic[0]-base[0])>8,'ORM channels affect GGX',[base,metallic]);
+ const occluded=await draw({flags:[false,false,true,false],map:{3:[0,255,255,255]}});check(occluded[0]<base[0]-5,'occlusion attenuates ambient',[base,occluded]);
+ const emitted=await draw({m:{...pbr,emissiveFactor:[.6,0,0]},flags:[false,false,false,true]});check(emitted[0]>base[0]+30&&emitted[1]===base[1],'emission in linear space',[base,emitted]);
+ const masked=await draw({mode:6,map:{0:[128,128,128,10]}});check(masked[3]===0,'lit alpha mask discards',masked);
+ const blended=await draw({mode:7,opacity:.5,transparent:true});check(Math.abs(blended[0]-128)<=1,'lit OIT alpha',blended);
+ const legacy={kind:'legacy',specularExponent:1,specularColor:[1,1,1],environment:0};
+ const dull=await draw({m:legacy,mode:1}),shiny=await draw({m:legacy,mode:1,flags:[false,true,false,false]});check(shiny[0]>dull[0]+5,'legacy specular map affects highlight',[dull,shiny]);
+ const error=await device.popErrorScope();if(error)throw Error(error.message);return n;
 }
 let result;try{result={ok:true,message:await test()};}catch(e){result={ok:false,message:String(e.stack??e)};}
 document.querySelector('#result').textContent=JSON.stringify(result);
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>
+

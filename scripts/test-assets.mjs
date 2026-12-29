@@ -172,3 +172,19 @@ console.log('Mesh LOD fallback, budget priority, complete-object budget and holl
  assert.equal(classic.legacyMaterialReady,1);assert.equal(classic.batches[0].alphaMode,3);
  console.log('Legacy RenderMaterials and glTF envelope: bounded decoding, UUID matching, transforms, alpha policy and face routing passed');
 }
+
+
+{
+ const {mapSlots,materialUniform,LIT_STRIDE}=await import('../web/lit-materials.mjs');
+ const normal='aa'.repeat(16),orm='bb'.repeat(16),emit='cc'.repeat(16),id='dd'.repeat(16),baseTexture='ee'.repeat(16);
+ const map={id:normal,offset:[.1,.2],scale:[2,3],rotation:.5};
+ const m={kind:'pbr',mode:'OPAQUE',cutoff:.5,baseColor:[.6,.4,.2,1],base:{id:baseTexture,offset:[0,0],scale:[1,1],rotation:0},normal:map,metallicRoughness:{...map,id:orm},occlusion:{...map,id:orm},emissive:{...map,id:emit},metallic:.7,roughness:.4,normalScale:.8,emissiveFactor:[.1,.2,.3],occlusionStrength:.5,doubleSided:true};
+ assert.deepEqual(mapSlots(m).map(x=>x.key),['data:'+normal,'data:'+orm,'data:'+orm,emit]);
+ const u=materialUniform(m,{mode:5,cutoff:.5},[true,true,false,true]);assert.equal(u.length,56);assert.deepEqual([...u.slice(20,24)],[1,1,0,1]);assert.deepEqual([...u.slice(24,26)],[2,3]);
+ const obj=new ObjectStore();obj.items.set(10,{...store.items.get(10),renderMaterials:{0:id}});
+ const req=[],scene=buildTexturedObjects(obj,256,256,{meshes:new Map([['abc',decoded]]),pbr:new Map([[id,m]]),request:(...args)=>req.push(args)});
+ const b=scene.batches[0];assert.equal(b.stride,LIT_STRIDE);assert.equal(b.vertices.length,3*LIT_STRIDE);assert.equal(b.litMaterial.material,m);
+ assert(req.some(r=>r[0]==='data'&&r[1]===normal));assert(req.some(r=>r[0]==='data'&&r[1]===orm));assert(req.some(r=>r[0]==='texture'&&r[1]===emit));
+ assert(Math.abs(Math.hypot(...b.vertices.slice(9,12))-1)<1e-5);assert(Math.abs(b.vertices[3]-.6)<1e-6);
+ console.log('Lit face batches: linear data-map routing, per-map transforms, uniform layout and normalized world normals passed');
+}

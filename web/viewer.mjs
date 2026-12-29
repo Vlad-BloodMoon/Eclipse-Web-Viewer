@@ -1,3 +1,4 @@
+import {litSurfaceWGSL,LIT_STRIDE,mapSlots,materialUniform} from './lit-materials.mjs';
 import {objectSurfaceWGSL,textureHasBlend} from './materials.mjs';
 import {texturePlan,TEXTURE_BUDGET} from './texture-budget.mjs';
 import { multiply, lookAt, perspective } from './math.mjs';
@@ -26,7 +27,7 @@ async function start() {
   const core = instance.exports;
   let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0,environment=null,textureDemand=new Set(),textureEvictions=0;
   function setEnvironment(value){environment=value??null;document.querySelector("#environment-status").textContent=environment?environment.source+" · approximate sky/water":"No usable grid environment · fallback sky/water";invalidate();}
-  function clearAssets(){for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;environment=null;document.querySelector("#environment-status").textContent="Default preview";}
+  function clearAssets(){for(const t of litBindings.values())t.buffer.destroy();litBindings.clear();for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;environment=null;document.querySelector("#environment-status").textContent="Default preview";}
   function setTextureDemand(ids){textureDemand=new Set(ids);}
   function textureStats(){return {bytes:textureBytes,budget:TEXTURE_BUDGET,resident:textures.size,required:batches.filter(b=>b.textureId&&b.buffer).length,missing:batches.filter(b=>b.textureId&&b.buffer&&!textures.has(b.textureId)).length,reduced:[...textures.values()].filter(t=>t.reduced).length,evictions:textureEvictions};}
   function setTexture(id,bitmap,alpha=true,priority=0){
@@ -44,22 +45,29 @@ async function start() {
       }
     }
     if(!plan)throw Error('Local GPU texture budget reached');
-    const {w,h,bytes,levels,reduced}=plan;let source=bitmap;
+    const {w,h,bytes,levels,reduced}=plan;
+    const dataMap=id.startsWith('data:'),texFormat=dataMap?'rgba8unorm':'rgba8unorm-srgb',mip=dataMap?dataMipPipeline:mipPipeline;
+    const usage=GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT;
+    const texture=device.createTexture({size:[w,h],mipLevelCount:levels,format:texFormat,usage});
+    // Resample in GPU space; unlike Canvas2D, independent material channels
+    // are not premultiplied and numerical maps use linear UNORM filtering.
+    let staging=null;
+    const encoder=device.createCommandEncoder();
+    const resample=(from,to)=>{
+      const bind=device.createBindGroup({layout:mip.getBindGroupLayout(0),entries:[{binding:0,resource:mipSampler},{binding:1,resource:from}]});
+      const pass=encoder.beginRenderPass({colorAttachments:[{view:to,loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:0}}]});
+      pass.setPipeline(mip);pass.setBindGroup(0,bind);pass.draw(3);pass.end();
+    };
     if(w!==bitmap.width||h!==bitmap.height){
-      const resized=new OffscreenCanvas(w,h),ctx=resized.getContext('2d');ctx.imageSmoothingQuality='high';ctx.drawImage(bitmap,0,0,w,h);source=resized;
+      staging=device.createTexture({size:[bitmap.width,bitmap.height],format:texFormat,usage});
+      device.queue.copyExternalImageToTexture({source:bitmap},{texture:staging,premultipliedAlpha:false},[bitmap.width,bitmap.height]);
+      resample(staging.createView(),texture.createView({baseMipLevel:0,mipLevelCount:1}));
+    }else device.queue.copyExternalImageToTexture({source:bitmap},{texture,premultipliedAlpha:false},[w,h]);
+    for(let level=1;level<levels;level++){
+      resample(texture.createView({baseMipLevel:level-1,mipLevelCount:1}),texture.createView({baseMipLevel:level,mipLevelCount:1}));
     }
-    const texture=device.createTexture({size:[w,h],mipLevelCount:levels,format:'rgba8unorm-srgb',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
-    device.queue.copyExternalImageToTexture({source},{texture},[w,h]);
-    if(levels>1){
-      const encoder=device.createCommandEncoder();
-      for(let level=1;level<levels;level++){
-        const sourceView=texture.createView({baseMipLevel:level-1,mipLevelCount:1}),target=texture.createView({baseMipLevel:level,mipLevelCount:1});
-        const bind=device.createBindGroup({layout:mipPipeline.getBindGroupLayout(0),entries:[{binding:0,resource:mipSampler},{binding:1,resource:sourceView}]});
-        const pass=encoder.beginRenderPass({colorAttachments:[{view:target,loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:0}}]});
-        pass.setPipeline(mipPipeline);pass.setBindGroup(0,bind);pass.draw(3);pass.end();
-      }
-      device.queue.submit([encoder.finish()]);
-    }
+    if(staging||levels>1)device.queue.submit([encoder.finish()]);
+    staging?.destroy();
     textures.set(id,{texture,view:texture.createView(),alpha,bytes,reduced});textureBytes+=bytes;
     if(terrainConfig?.textures.includes(id))terrainBinding=null;invalidate();return evicted;
   }
@@ -69,18 +77,19 @@ async function start() {
     const old=new Map(batches.map(b=>[b.id,b])),next=[];
     for(const b of result.batches){
       const previous=old.get(b.id);old.delete(b.id);
-      if(b.vertices===null){if(previous)next.push({...previous,textureId:b.textureId??b.id,alphaMode:b.alphaMode??0,alphaCutoff:b.alphaCutoff??0,hasAlpha:b.hasAlpha});continue;}
-      const count=b.vertices.length/9;
+      if(b.vertices===null){if(previous)next.push({...previous,textureId:b.textureId??b.id,alphaMode:b.alphaMode??0,alphaCutoff:b.alphaCutoff??0,litMaterial:b.litMaterial,stride:b.stride??9,hasAlpha:b.hasAlpha});continue;}
+      const count=b.vertices.length/(b.stride??9);
       if(previous?.buffer&&previous.capacity>=b.vertices.byteLength&&count){
-        device.queue.writeBuffer(previous.buffer,0,b.vertices);next.push({...previous,count,textureId:b.textureId??b.id,alphaMode:b.alphaMode??0,alphaCutoff:b.alphaCutoff??0,hasAlpha:b.hasAlpha});
+        device.queue.writeBuffer(previous.buffer,0,b.vertices);next.push({...previous,count,textureId:b.textureId??b.id,alphaMode:b.alphaMode??0,alphaCutoff:b.alphaCutoff??0,litMaterial:b.litMaterial,stride:b.stride??9,hasAlpha:b.hasAlpha});
       }else{
-        previous?.buffer?.destroy();next.push({id:b.id,textureId:b.textureId??b.id,alphaMode:b.alphaMode??0,alphaCutoff:b.alphaCutoff??0,buffer:makeBuffer(b.vertices),count,capacity:b.vertices.byteLength,hasAlpha:b.hasAlpha});
+        previous?.buffer?.destroy();next.push({id:b.id,textureId:b.textureId??b.id,alphaMode:b.alphaMode??0,alphaCutoff:b.alphaCutoff??0,buffer:makeBuffer(b.vertices),count,capacity:b.vertices.byteLength,litMaterial:b.litMaterial,stride:b.stride??9,hasAlpha:b.hasAlpha});
       }
     }
     for(const b of old.values())b.buffer?.destroy();batches=next;
+    const activeLit=new Set(batches.filter(b=>b.litMaterial).map(b=>b.id));for(const [key,value] of litBindings)if(!activeLit.has(key)){value.buffer.destroy();litBindings.delete(key);}
     const modes=new Set(batches.map(b=>b.alphaMode+'|'+b.alphaCutoff));for(const [key,value] of alphaBindings)if(!modes.has(key)){value.buffer.destroy();alphaBindings.delete(key);}
     document.querySelector('#object-summary').textContent=result.rendered+' entities · '+result.meshCount+' meshes · '+(result.sculptCount??0)+' sculpties · '+result.proxies+' bounds';
-    document.querySelector('#material-status').textContent=(result.solidObjects??0)+' plain · '+(result.texturedObjects??0)+' textured · '+(result.mixedObjects??0)+' mixed objects · '+(result.legacyMaterialReady??0)+'/'+(result.legacyMaterialCount??0)+' legacy materials · '+(result.pbrMaterialReady??0)+'/'+(result.pbrMaterialCount??0)+' PBR base materials (not full PBR) · '+(result.specialFaces??0)+' faces with bump/shiny/glow/texgen (not fully rendered)'+(Object.keys(result.unsupportedShapes??{}).length?' · unsupported shape families: '+Object.entries(result.unsupportedShapes).map(([k,v])=>k+' '+v).join(', '):'');
+    document.querySelector('#material-status').textContent=(result.solidObjects??0)+' plain · '+(result.texturedObjects??0)+' textured · '+(result.mixedObjects??0)+' mixed objects · '+(result.legacyMaterialReady??0)+'/'+(result.legacyMaterialCount??0)+' legacy materials · '+(result.pbrMaterialReady??0)+'/'+(result.pbrMaterialCount??0)+' PBR direct-lit materials (no probes/overrides yet) · '+(result.specialFaces??0)+' faces with bump/shiny/glow/texgen (not fully rendered)'+(Object.keys(result.unsupportedShapes??{}).length?' · unsupported shape families: '+Object.entries(result.unsupportedShapes).map(([k,v])=>k+' '+v).join(', '):'');
     document.querySelector('#objects').textContent=result.rendered+' drawn · '+result.primCount+' prims · '+result.meshCount+'/'+(result.meshCandidates??result.meshCount)+' loaded mesh instances · '+(result.lodReduced??0)+' reduced LOD · '+(result.budgetDeferred??0)+' geometry budget deferred · '+(result.materialDeferred??0)+' material faces deferred · '+(result.triangles??0)+' object triangles · '+(result.sculptCount??0)+' sculpties · '+result.proxies+' bounds · '+result.avatars+' avatars detected · '+result.skipped+' skipped · '+(result.culled??0)+' outside draw distance · unsupported: '+(result.meshWaiting??0)+' mesh pending, '+(result.meshUnavailable??0)+' mesh unavailable, '+(result.sculptBounds??0)+' sculpt, '+(result.shapeBounds??0)+' complex prim'+(result.errors?' · '+result.errors+' decode errors':'');
     invalidate();
   }
@@ -197,6 +206,7 @@ async function start() {
     @fragment fn fs(i:MipV)->@location(0) vec4f {return textureSampleLevel(sourceTex,smp,i.uv,0.0);}
   `});
   const mipPipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:mipShader,entryPoint:'vs'},fragment:{module:mipShader,entryPoint:'fs',targets:[{format:'rgba8unorm-srgb'}]},primitive:{topology:'triangle-list'}});
+  const dataMipPipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:mipShader,entryPoint:'vs'},fragment:{module:mipShader,entryPoint:'fs',targets:[{format:'rgba8unorm'}]},primitive:{topology:'triangle-list'}});
   const textureLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},{binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}}]});
   // Opaque and partial-alpha fragments are rendered separately. Weighted
   // blended order-independent transparency avoids sorting thousands of faces.
@@ -211,6 +221,39 @@ async function start() {
   const addBlend={srcFactor:'one',dstFactor:'one',operation:'add'};
   const revealBlend={srcFactor:'zero',dstFactor:'one-minus-src-alpha',operation:'add'};
   const transPipeline=await device.createRenderPipelineAsync({layout:texLayout,vertex:texVertex,fragment:{module:texShader,entryPoint:'fsTrans',targets:[{format:'rgba16float',blend:{color:addBlend,alpha:addBlend}},{format:'r8unorm',blend:{color:revealBlend,alpha:revealBlend}}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}});
+  const litMapLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},...Array.from({length:5},(_,i)=>({binding:i+1,visibility:GPUShaderStage.FRAGMENT,texture:{}}))]});
+  const litParamLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
+  const litLayout=device.createPipelineLayout({bindGroupLayouts:[cameraLayout,litMapLayout,litParamLayout,envLayout]});
+  const litShader=device.createShaderModule({code:litSurfaceWGSL});
+  const litVertex={module:litShader,entryPoint:'vs',buffers:[{arrayStride:LIT_STRIDE*4,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x4'},{shaderLocation:2,offset:28,format:'float32x2'},{shaderLocation:3,offset:36,format:'float32x3'},{shaderLocation:4,offset:48,format:'float32x2'}]}]};
+  const litPipeline=await device.createRenderPipelineAsync({layout:litLayout,vertex:litVertex,fragment:{module:litShader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}});
+  const litTransPipeline=await device.createRenderPipelineAsync({layout:litLayout,vertex:litVertex,fragment:{module:litShader,entryPoint:'fsTrans',targets:[{format:'rgba16float',blend:{color:addBlend,alpha:addBlend}},{format:'r8unorm',blend:{color:revealBlend,alpha:revealBlend}}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}});
+  const dataWhite=device.createTexture({size:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
+  device.queue.writeTexture({texture:dataWhite},new Uint8Array([255,255,255,255]),{bytesPerRow:4},[1,1]);const dataWhiteView=dataWhite.createView();
+  const litBindings=new Map();
+  function litBind(b){
+    const m=b.litMaterial.material,slots=mapSlots(m),resident=slots.map(({key})=>textures.get(key)?.view);
+    const views=[textures.get(b.textureId)?.view??whiteView,...resident.map((v,i)=>v??(i===3?whiteView:dataWhiteView))];
+    let entry=litBindings.get(b.id);
+    if(entry&&views.every((v,i)=>v===entry.views[i]))return entry;
+    if(!entry){const buffer=device.createBuffer({size:224,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});entry={buffer,params:device.createBindGroup({layout:litParamLayout,entries:[{binding:0,resource:{buffer}}]})};litBindings.set(b.id,entry);}
+    device.queue.writeBuffer(entry.buffer,0,materialUniform(m,{mode:b.alphaMode,cutoff:b.alphaCutoff},resident.map(Boolean),b.litMaterial.fullbright));
+    entry.views=views;entry.maps=device.createBindGroup({layout:litMapLayout,entries:[{binding:0,resource:sampler},...views.map((view,i)=>({binding:i+1,resource:view}))]});return entry;
+  }
+  function drawBatches(pass,list,transparent=false){
+    // Avoid changing pipelines per face. Legacy fallback and actual material batches
+    // share depth and OIT targets; draw each family in its own contiguous pass.
+    for(const lit of [false,true]){
+      pass.setPipeline(lit?(transparent?litTransPipeline:litPipeline):(transparent?transPipeline:texPipeline));pass.setBindGroup(0,binding);
+      if(lit)pass.setBindGroup(3,envBinding);
+      for(const b of list){
+        if(!b.buffer||Boolean(b.litMaterial)!==lit)continue;
+        if(lit){const entry=litBind(b);pass.setBindGroup(1,entry.maps);pass.setBindGroup(2,entry.params);}
+        else{pass.setBindGroup(1,textureBind(b.textureId));pass.setBindGroup(2,alphaBind(b));}
+        pass.setVertexBuffer(0,b.buffer);pass.draw(b.count);
+      }
+    }
+  }
   const compositeShader=device.createShaderModule({code:`
     @group(0) @binding(0) var accum:texture_2d<f32>;
     @group(0) @binding(1) var reveal:texture_2d<f32>;
@@ -280,7 +323,7 @@ async function start() {
     pass.setPipeline(skyPipeline);pass.setBindGroup(0,envBinding);pass.draw(3);
     pass.setPipeline(pipeline);pass.setBindGroup(0,binding);
     if(buffer&&count){const land=landBind();if(land){pass.setPipeline(landPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,land);}pass.setVertexBuffer(0,buffer);pass.draw(count);}
-    if(batches.length){pass.setPipeline(texPipeline);pass.setBindGroup(0,binding);for(const b of batches){if(!b.buffer)continue;pass.setBindGroup(1,textureBind(b.textureId));pass.setBindGroup(2,alphaBind(b));pass.setVertexBuffer(0,b.buffer);pass.draw(b.count);}}
+    if(batches.length)drawBatches(pass,batches);
     if(waterBuffer&&waterCount&&document.querySelector('#water-visible').checked){pass.setPipeline(waterPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,envBinding);pass.setVertexBuffer(0,waterBuffer);pass.draw(waterCount);}pass.end();
     const translucent=batches.filter(b=>b.buffer&&(b.hasAlpha||textureHasBlend(b.alphaMode)&&textures.get(b.textureId)?.alpha));
     if(translucent.length){
@@ -289,8 +332,7 @@ async function start() {
         colorAttachments:[{view:accumTexture.createView(),clearValue:{r:0,g:0,b:0,a:0},loadOp:'clear',storeOp:'store'},{view:revealTexture.createView(),clearValue:{r:1,g:1,b:1,a:1},loadOp:'clear',storeOp:'store'}],
         depthStencilAttachment:{view:depth.createView(),depthLoadOp:'load',depthStoreOp:'store'}
       });
-      transparent.setPipeline(transPipeline);transparent.setBindGroup(0,binding);
-      for(const b of translucent){transparent.setBindGroup(1,textureBind(b.textureId));transparent.setBindGroup(2,alphaBind(b));transparent.setVertexBuffer(0,b.buffer);transparent.draw(b.count);}transparent.end();
+      drawBatches(transparent,translucent,true);transparent.end();
       const composite=encoder.beginRenderPass({colorAttachments:[{view:colorView,loadOp:'load',storeOp:'store'}]});
       composite.setPipeline(compositePipeline);composite.setBindGroup(0,compositeBinding);composite.draw(3);composite.end();
     }
@@ -335,6 +377,7 @@ async function start() {
   activateLive(core,{viewState,uploadScene,uploadObjects,setWater,setEnvironment,setTexture,setTextureDemand,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});
+
 
 
 

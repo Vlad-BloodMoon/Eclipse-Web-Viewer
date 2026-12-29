@@ -1,3 +1,4 @@
+import {mapSlots,LIT_STRIDE} from './lit-materials.mjs';
 import {alphaPolicy,pbrUV} from './materials.mjs';
 import {sculptMesh} from './sculpt.mjs';
 // LLUDP layout reference: public Aurora crates/aurora-net/src/objects.rs and
@@ -289,11 +290,14 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    const candidate=pm?(pm.base?.id??''):f.id;
    const texture=candidate==='5748deccf629461c9a36a35a221fe21f'||/^0+$/.test(candidate)?'':candidate;
    if(texture)request('texture',texture,priority);
-   const policy=alphaPolicy(pm??lm),id=policy.mode?texture+'|'+policy.mode+'|'+policy.cutoff:texture;
+   const material=pm??lm,policy=alphaPolicy(material);
+   const litMaterial=material?{material,fullbright:!pm&&!!f.fullbright}:null;
+   const id=material?texture+'|'+material.kind+'|'+(pm?pbrId:legacyId)+'|'+Number(litMaterial.fullbright):texture;
+   if(material)for(const {key,map} of mapSlots(material))if(key)request(key.startsWith('data:')?'data':'texture',map.id,priority+4);
    if(color[3]<.995&&policy.mode!==5&&policy.mode!==6)alphaGroups.add(id);
    const indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
    const n=indices?.length??3;
-   let arr=groups.get(id);if(!arr){if(groups.size>=1024){materialDeferred++;continue;}arr=[];groups.set(id,arr);batchInfo.set(id,{textureId:texture,alphaMode:policy.mode,alphaCutoff:policy.cutoff});}
+   let arr=groups.get(id);if(!arr){if(groups.size>=1024){materialDeferred++;continue;}arr=[];groups.set(id,arr);batchInfo.set(id,{textureId:texture,alphaMode:policy.mode,alphaCutoff:policy.cutoff,litMaterial,stride:litMaterial?LIT_STRIDE:9});}
    if(texture)hasTexture=true;else hasSolid=true;
    if(!av&&!proxy&&(f.bump||f.shiny||f.glow||f.texgen)&&!specialSeen.has(piece.face)){specialSeen.add(piece.face);specialFaces++;}
    const co=Math.cos(f.rotation),si=Math.sin(f.rotation),[red,green,blue,opacity]=color;
@@ -321,7 +325,11 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
       let lit=shade;
       if(normals&&!f.fullbright){const q=rotate(t.rot,[normals[id*3]/scale[0],normals[id*3+1]/scale[1],normals[id*3+2]/scale[2]]);lit=.64+.36*Math.abs((q[0]*.37+q[2]*.83-q[1]*.41)/(Math.hypot(...q)||1));}
       const st=pm?pbrUV(x+.5,y+.5,pm.base):[(x*co+y*si)*f.su+.5+f.ou,1-((-x*si+y*co)*f.sv+.5+f.ov)];
-      arr.push(w[0],w[1],w[2],lr*lit,lg*lit,lb*lit,opacity,...st);
+      if(litMaterial){
+       const q=normals?rotate(t.rot,[normals[id*3]/scale[0],normals[id*3+1]/scale[1],normals[id*3+2]/scale[2]]):null;
+       const worldNormal=q?[q[0],q[2],-q[1]]:[nx,ny,nz],len=Math.hypot(...worldNormal)||1;
+       arr.push(w[0],w[1],w[2],lr,lg,lb,opacity,...st,...worldNormal.map(v=>v/len),x+.5,y+.5);
+      }else arr.push(w[0],w[1],w[2],lr*lit,lg*lit,lb*lit,opacity,...st);
     }
     triangles++;drawn=true;
    }
@@ -330,6 +338,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  }
  return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }
+
 
 
 

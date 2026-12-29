@@ -149,7 +149,7 @@ def texture_alpha(data):
     # textures use RGB PNG and can skip the translucent rendering pass.
     return 'opaque' if data.startswith(b'\x89PNG\r\n\x1a\n') and len(data)>25 and data[25]==2 else 'possible'
 
-def texture_png(data,sculpt=False):
+def texture_png(data,sculpt=False,data_map=False):
     from PIL import Image
     with Image.open(io.BytesIO(data),formats=['JPEG2000','PNG','JPEG']) as image:
         if image.width<1 or image.height<1 or image.width*image.height>16*1024*1024:
@@ -158,6 +158,12 @@ def texture_png(data,sculpt=False):
             # RGB encodes geometry, never premultiply it by an alpha channel.
             converted=image.convert('RGB')
             converted.thumbnail((128,128),Image.Resampling.NEAREST)
+        elif data_map:
+            # Material channels carry independent numerical data (including A).
+            # Do not let Pillow premultiply RGB by specular/environment alpha.
+            rgba=image.convert("RGBA"); factor=min(1.,1024/max(rgba.size))
+            size=tuple(max(1,round(n*factor)) for n in rgba.size)
+            converted=Image.merge("RGBA",tuple(ch.resize(size,Image.Resampling.LANCZOS) for ch in rgba.split()))
         else:
             image.thumbnail((1024,1024),Image.Resampling.LANCZOS)
             rgba=image.convert('RGBA')
@@ -179,7 +185,7 @@ class DiskCache:
         self.root.mkdir(parents=True,exist_ok=True,mode=0o700)
         files=[]
         for entry in self.root.iterdir():
-            if re.fullmatch(r'[0-9a-f]{64}-(texture|mesh|sculpt|legacy|pbr)-[0-9a-f]{32}\.bin',entry.name):
+            if re.fullmatch(r'[0-9a-f]{64}-(texture|data|mesh|sculpt|legacy|pbr)-[0-9a-f]{32}\.bin',entry.name):
                 try:
                     st=entry.stat(); files.append((st.st_mtime_ns,entry,st.st_size))
                 except OSError: pass
@@ -255,7 +261,7 @@ class Assets:
         return None
 
     def get(self,kind,id):
-        if kind not in ('texture','mesh','sculpt','legacy','pbr'): raise AssetError('Unknown asset type.')
+        if kind not in ('texture','data','mesh','sculpt','legacy','pbr'): raise AssetError('Unknown asset type.')
         ident=uuid.UUID(id)
         if not ident.int: raise AssetError('Null asset ID.')
         key=(kind,ident.hex)
@@ -265,8 +271,8 @@ class Assets:
             if not self.ready: raise AssetError('CAPS not ready.')
             if kind=='legacy': cap=self.caps.get('RenderMaterials')
             elif kind=='pbr': cap=self.caps.get('ViewerAsset')
-            else: cap=(self.caps.get('GetTexture') if kind in ('texture','sculpt') else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
-            alternate=self.caps.get('ViewerAsset') if kind in ('texture','sculpt','mesh') else None
+            else: cap=(self.caps.get('GetTexture') if kind in ('texture','sculpt','data') else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
+            alternate=self.caps.get('ViewerAsset') if kind in ('texture','sculpt','mesh','data') else None
         if alternate==cap: alternate=None
         if not cap: raise AssetError('Grid did not grant this asset capability.')
         cached=self.disk.get(*key) if self.disk else None
@@ -283,7 +289,7 @@ class Assets:
                     return material_response(bounded_asset_get(self.config,endpoint,limit=MAX_MATERIAL,body=material_request(ident)))
                 url=urllib.parse.urlsplit(endpoint)
                 query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
-                query.append(('material_id' if kind=='pbr' else 'texture_id' if kind in ('texture','sculpt') else 'mesh_id',str(ident)))
+                query.append(('material_id' if kind=='pbr' else 'texture_id' if kind in ('texture','sculpt','data') else 'mesh_id',str(ident)))
                 target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
                 with self.lock: self.attempts+=1
                 return bounded_asset_get(self.config,target,limit=MAX_MATERIAL) if kind=='pbr' else bounded_asset_get(self.config,target)
@@ -300,11 +306,11 @@ class Assets:
                 with self.lock: self.fallback_recovered+=1
             transferred=time.monotonic()
             with self.lock:
-                self.downloads+=1; self.transfer_seconds+=transferred-start; self.download_bytes+=len(raw); self.decoding+=int(kind in ('texture','sculpt'))
+                self.downloads+=1; self.transfer_seconds+=transferred-start; self.download_bytes+=len(raw); self.decoding+=int(kind in ('texture','sculpt','data'))
             try:
-                data=texture_png(raw,sculpt=kind=='sculpt') if kind in ('texture','sculpt') else raw
+                data=texture_png(raw,sculpt=kind=='sculpt',data_map=kind=='data') if kind in ('texture','sculpt','data') else raw
             finally:
-                if kind in ('texture','sculpt'):
+                if kind in ('texture','sculpt','data'):
                     with self.lock:
                         self.decoding-=1;self.decode_count+=1;self.decode_seconds+=time.monotonic()-transferred
             if len(data)>MAX_ASSET: raise AssetError('Converted asset exceeds size limit.')
@@ -321,6 +327,7 @@ class Assets:
             raise
         finally:
             self.slots.release()
+
 
 
 
