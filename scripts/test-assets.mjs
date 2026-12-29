@@ -188,3 +188,27 @@ console.log('Mesh LOD fallback, budget priority, complete-object budget and holl
  assert(Math.abs(Math.hypot(...b.vertices.slice(9,12))-1)<1e-5);assert(Math.abs(b.vertices[3]-.6)<1e-6);
  console.log('Lit face batches: linear data-map routing, per-map transforms, uniform layout and normalized world normals passed');
 }
+
+
+// A resident count must not serve as a lifetime request cap.
+const uncapped=new AssetLoader({},()=>{},()=>{},1);uncapped.ready=true;
+for(let i=1;i<=3072;i++)uncapped.textures.set(i.toString(16).padStart(32,'0'),true);
+const extra=(3073).toString(16).padStart(32,'0');
+uncapped.request('texture',extra,0);assert(uncapped.pending.has('texture'+extra));uncapped.stop();
+const removals=[],residents=new AssetLoader({},(kind,id)=>removals.push([kind,id]),()=>{},1);
+const mib=1024*1024;
+residents.storeResident('mesh',ids[0],{},80*mib);
+residents.desired.set('mesh'+ids[0],{kind:'mesh',id:ids[0],priority:0});
+assert.throws(()=>residents.storeResident('mesh',ids[1],{},80*mib),/budget/);
+assert(residents.meshes.has(ids[0]));
+residents.desired.clear();residents.storeResident('mesh',ids[1],{},80*mib);
+assert(!residents.meshes.has(ids[0]));assert.equal(residents.meshBytes,80*mib);
+assert.deepEqual(removals,[['mesh',ids[0]]]);residents.stop();
+const deferred=new AssetLoader({},()=>{},()=>{},1);deferred.ready=true;
+deferred.fetch=async()=>{throw Error('Local GPU texture budget reached');};
+deferred.beginFrame();deferred.request('texture',ids[0]);deferred.endFrame();
+await new Promise(r=>setImmediate(r));assert.equal(deferred.failures,0);assert(deferred.localDeferred.has('texture'+ids[0]));assert(!deferred.textures.has(ids[0]));
+deferred.fetch=async(kind,id)=>deferred.textures.set(id,true);
+deferred.beginFrame();deferred.request('texture',ids[0]);deferred.request('texture',ids[1]);deferred.endFrame();
+await new Promise(r=>setImmediate(r));assert.equal(deferred.textures.get(ids[0]),true);deferred.stop();
+console.log('Assets beyond former lifetime count, resident eviction, and local budget retry when demand changes passed');

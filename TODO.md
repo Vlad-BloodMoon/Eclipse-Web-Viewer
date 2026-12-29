@@ -15,6 +15,7 @@ Firestorm est la référence fonctionnelle et ergonomique. Exploiter les sources
 
 - Dépôt GitHub public ; compilation et publication via GitHub Actions. Ne pas déplacer vers un dépôt privé sans accord du mainteneur.
 - Rendu 3D local WebGPU, calcul client Rust/WASM et Web Workers ; pas de Firestorm distant, de streaming vidéo, de GPU serveur ou de conteneur Firestorm par utilisateur.
+- Ne jamais imposer un quota cumulatif d'assets consultables, créables ou téléchargés qui empêche les usages normaux d'un viewer. Limiter la concurrence, le coût des requêtes, les budgets de mémoire résidente et évincer/recharger intelligemment ; distinguer les assets différés, et les véritables indisponibles. Les limites de taille par asset/décodage restent provisoires à comparer à OpenSim/Firestorm et remplacer par le streaming/LOD adapté ; ne pas limiter les droits des utilisateurs.
 - Pas de service supplémentaire sur BloodMoon en production sans validation. Le gateway local Windows est provisoire : il traduit les protocoles réseau, il ne rend pas la scène. Le **zéro installation** est un critère bloquant de la livraison publique : ni exécutable local, ni extension ni PWA obligatoire. Le gateway Windows est réservé au développement. Ne pas prétendre avoir résolu les limitations UDP/CORS des navigateurs ; étudier et mesurer un relais réseau léger ou un transport compatible OpenSimulator sans rendu serveur.
 - La grille conserve ses services habituels. Mesurer l'impact des connexions et des transferts ; ne pas augmenter arbitrairement la concurrence, le trafic ou les limites.
 - OpenSimulator d'abord, régions variables et Hypergrid à terme. Ne pas nuire à la compatibilité des autres grilles.
@@ -271,3 +272,6 @@ Format d'entrée : date | upstream/version/commit | changement | pertinence Open
 
 
 
+
+
+**Pilote web suivant** : port 8766 (8765 occupé), archive serveur via Pages et installateur ciblé BloodMoon à IP de test, 1 session ; pas de déploiement public. Limitation client cumulative 3072 retirée, budgets locaux résident mesh/sculpt/matériaux avec libération hors demande et réessai des budgets lors du changement de demande ; test Node local réussi. Aucun réseau privé disponible dans les VM : les CAPS HTTP vers le simulateur autorisé 51.77.38.196 nécessitent une acceptation explicite du risque pour un avatar de test ; login local sur Robust. CI et test serveur réel à valider.

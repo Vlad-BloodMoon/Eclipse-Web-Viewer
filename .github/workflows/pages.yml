@@ -26,6 +26,11 @@ jobs:
       - run: python -m unittest discover -s gateway -p 'test_*.py'
       - run: bash scripts/build.sh
       - run: node scripts/test-terrain.mjs
+      - name: Package server pilot without build tools
+        run: |
+          tar -czf "$RUNNER_TEMP/eclipse-server.tar.gz" dist gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py deploy
+          cp "$RUNNER_TEMP/eclipse-server.tar.gz" dist/eclipse-server.tar.gz
+          (cd dist && sha256sum eclipse-server.tar.gz > eclipse-server.tar.gz.sha256)
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist/
@@ -42,3 +47,4 @@ jobs:
       - name: Deploy offline demo
         id: deployment
         uses: actions/deploy-pages@v4
+

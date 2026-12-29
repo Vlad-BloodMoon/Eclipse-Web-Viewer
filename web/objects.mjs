@@ -241,7 +241,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   }
   if(o.sculptId){
    const image=sculpts.get(o.sculptId);
-   if(!sculpts.has(o.sculptId))request('sculpt',o.sculptId,priority-10);
+   request('sculpt',o.sculptId,priority-10);
    if(image){
     const angular=Math.max(...o.scale)/Math.max(1,distance);
     let detail=angular>.18?32:angular>.065?16:angular>.025?8:6;
@@ -254,7 +254,8 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    }
    for(const id of new Set((o.faces??[]).slice(0,1).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);
   }
-  if(o.meshId&&!meshes.has(o.meshId)){request('mesh',o.meshId,priority-5);for(const id of new Set((o.faces??[]).slice(0,8).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);}
+  if(o.meshId)request('mesh',o.meshId,priority-5);
+  if(o.meshId&&!meshes.has(o.meshId)){for(const id of new Set((o.faces??[]).slice(0,8).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')request('texture',id,priority+2);}
   let geom=av?ball:primitive,proxy=false;
   if(!loaded&&!geom){if(o.meshId){if(meshes.has(o.meshId))meshUnavailable++;else meshWaiting++;}else if(o.sculpt)sculptBounds++;else {shapeBounds++;const k=shapeFamily(o.form);unsupportedShapes[k]=(unsupportedShapes[k]??0)+1;}if(!bounds){skipped++;continue;}if(o.faces?.length&&o.faces.every(f=>f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')){skipped++;continue;}geom=box;proxy=true;}
   const pieces=[];
@@ -278,8 +279,8 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   for(const piece of pieces){
    const f=av||proxy?{...white,color:av?(o.uuid===agent?[.91,.73,.38,1]:[.27,.8,.69,1]):[.47,.53,.6,Math.min(.18,o.rgba?.[3]??1)]}:(o.faces?.[piece.face]??{...white,color:o.rgba??white.color});
    const pbrId=!av&&!proxy?o.renderMaterials?.[piece.face]:null,legacyId=!av&&!proxy?f.materialId:null;
-   if(pbrId){pbrMaterials.add(pbrId);if(!pbr.has(pbrId))request('pbr',pbrId,priority-3);}
-   else if(legacyId){legacyMaterials.add(legacyId);if(!legacy.has(legacyId))request('legacy',legacyId,priority-3);}
+   if(pbrId){pbrMaterials.add(pbrId);request('pbr',pbrId,priority-3);}
+   else if(legacyId){legacyMaterials.add(legacyId);request('legacy',legacyId,priority-3);}
    const pm=pbrId?pbr.get(pbrId):null,lm=!pbrId&&legacyId?legacy.get(legacyId):null;
    if(pm)pbrReady.add(pbrId);if(lm)legacyReady.add(legacyId);
    if(legacyId&&pbrId)legacyMaterials.add(legacyId); // diagnostic, PBR takes precedence
@@ -338,6 +339,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  }
  return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }
+
 
 
 

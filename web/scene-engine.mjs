@@ -5,9 +5,9 @@ import {ObjectStore,buildTexturedObjects,mapEntities} from './objects.mjs';
 export class SceneEngine {
  constructor(){this.objects=new ObjectStore();this.meshes=new Map();this.legacy=new Map();this.pbr=new Map();this.sculpts=new Map();this.sculptGeometry=new Map();this.previous=new Map();this.dirty=true;}
  packets(events){for(const e of events){if(this.objects.apply(e.messageId,Uint8Array.from(atob(e.data),c=>c.charCodeAt(0))))this.dirty=true;}}
- sculpt(id,data){this.sculpts.set(id,data);this.dirty=true;}
- material(kind,id,data){(kind==='legacy'?this.legacy:this.pbr).set(id,data);this.dirty=true;}
- mesh(id,data){this.meshes.set(id,data);this.dirty=true;}
+ sculpt(id,data){if(data===undefined){this.sculpts.delete(id);for(const key of this.sculptGeometry.keys())if(key.startsWith(id+':'))this.sculptGeometry.delete(key);}else this.sculpts.set(id,data);this.dirty=true;}
+ material(kind,id,data){const map=kind==='legacy'?this.legacy:this.pbr;if(data===undefined)map.delete(id);else map.set(id,data);this.dirty=true;}
+ mesh(id,data){if(data===undefined)this.meshes.delete(id);else this.meshes.set(id,data);this.dirty=true;}
  build(opts,force=false){
    if(!this.dirty&&!force)return {type:'idle',received:this.objects.items.size};
    this.dirty=false;const start=performance.now();
@@ -25,5 +25,6 @@ export class SceneEngine {
    return {type:'scene',result,items,requests:[...requests.values()],received:this.objects.items.size,buildMs:Math.round(performance.now()-start),transfer};
  }
 }
+
 
 
