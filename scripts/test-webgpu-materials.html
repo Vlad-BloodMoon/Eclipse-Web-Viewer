@@ -139,7 +139,16 @@ async function testEnvironment(device,camera,read){
   const cloudy=await draw(day,sp,true,false,below,compatible);
   if(clear.some((channel,i)=>channel!==cloudy[i]))throw Error('cloud below horizon '+JSON.stringify([compatible,clear,cloudy]));
  }
- const error=await device.popErrorScope();if(error)throw Error(error.message);return 6;
+ // EEP (not the older compatibility gradient) must use the actual ambient,
+ // blue horizon tint and optical density from the shared environment.
+ const eep={...day,cloud_shadow:0,ambient:[.5,.5,.5],sunlight:[0,0,0],
+   horizon:[.7,.1,.1],density:[.5,.5,.5],haze_horizon:0,haze_density:0,density_multiplier:.001};
+ const eepRed=await draw(eep,sp,false,false,view,false);
+ const eepBlue=await draw({...eep,horizon:[.1,.1,.7]},sp,false,false,view,false);
+ if(!(eepRed[0]>eepRed[2]+50&&eepBlue[2]>eepBlue[0]+50))throw Error('EEP atmosphere tint '+JSON.stringify([eepRed,eepBlue]));
+ const thin=await draw({...eep,density_multiplier:0},sp,false,false,view,false);
+ if(!(eepRed[0]>thin[0]+50))throw Error('EEP optical density '+JSON.stringify([eepRed,thin]));
+ const error=await device.popErrorScope();if(error)throw Error(error.message);return 8;
 }
 let result;try{result={ok:true,message:await test()};}catch(e){result={ok:false,message:String(e.stack??e)};}
 document.querySelector('#result').textContent=JSON.stringify(result);
