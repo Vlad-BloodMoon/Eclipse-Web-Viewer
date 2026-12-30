@@ -1,7 +1,9 @@
 # TODO — Eclipse Web Viewer
 
-**Dernière mise à jour : 29 décembre 2026 — World Alpha 16 validé qualitativement sur BloodMoon (cache chaud), préparation du lot EEP et interrégions.**  
+**Dernière mise à jour : 30 décembre 2026 — World Alpha 16 reste déployé ; lot suivant EEP/interrégions en développement interne.**  
 **Ce fichier est la source de vérité pour reprendre le développement dans chaque nouveau chat.**
+
+> **Reprise active (30/12/2026)** : continuer le lot monde sur [`dev/eep-dome-world-next`](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/tree/dev/eep-dome-world-next) / [PR brouillon #1](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/pull/1). Lire aussi son [TODO.md à jour](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/eep-dome-world-next/TODO.md) avant modification. Le code interne `91821d9` a passé [CI complète #52754601844](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52754601844) (43 Rust, 29 Python, Node/WASM, 24 pixels WebGPU, cache browser chaud, démarrage compilé). Projection dôme analytique commune Compatible/EEP, atmosphère mer-ciel partagée, socle indépendant des handles/rectangles/corrélation annonces seed des régions. Pas encore de circuits voisins ni de rendu multirégion fonctionnels, pas de parité EEP démontrée ni de test live. Pas de modification de la version Alpha 16 sur BloodMoon, pas de micro-test demandé ; poursuivre EventQueueGet/circuits enfants sécurisés et fidélité EEP. La branche main garde le code validé Alpha 16 jusqu'au lot cohérent. Les changements sur ce fichier main sont uniquement documentaires.
 
 ## 1. Objectif et ordre des phases
 
@@ -55,7 +57,7 @@ Le développement continue par petits commits techniques si nécessaire, mais **
 | Élément | Information |
 |---|---|
 | Dépôt | [Vlad-BloodMoon/Eclipse-Web-Viewer](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer), branche `main` |
-| Dernière version exécutable | World Alpha 12, commit [ba1f9ff](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/ba1f9ff30207cf409a37f3e1735a9c6c540ed4bf) |
+| Dernière version exécutable | World Alpha 16, commit [e684645](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/commit/e68464580a4bbfc9835334678920b71bd9111557), cache chaud validé qualitativement en live |
 | Windows | [Build #52308923570](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52308923570#artifacts), succès, artifact Eclipse-Gateway-Windows-x64 |
 | Tests CI | [Run #52308923517](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52308923517), succès |
 | Publication Pages | [Run #52308923637](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52308923637), succès ; démo hors ligne |
