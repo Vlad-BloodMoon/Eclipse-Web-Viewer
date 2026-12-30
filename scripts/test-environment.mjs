@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {ENV_BYTES,packEnvironment,sampleTrack,sampleEnvironment,slerp,environmentAssets} from '../web/environment.mjs';
+import {ENV_BYTES,packEnvironment,sampleTrack,sampleEnvironment,slerp,environmentAssets,cloudDomeUV} from '../web/environment.mjs';
 const a={ambient:[0,0,0],sun_rotation:[0,0,0,1],cloud_id:'a'},b={ambient:[1,1,1],sun_rotation:[0,0,1,0],cloud_id:'b'};
 const track=[[.25,a],[.75,b]];
 assert.deepEqual(sampleTrack(track,.5).ambient,[.5,.5,.5]);
@@ -26,3 +26,23 @@ const compatible=packEnvironment(palette,Array(16).fill(0));
 const experimental=packEnvironment(palette,Array(16).fill(0),0,false,false,false,false,false);
 assert.ok(Math.abs(compatible[16]-.5)<1e-6&&Math.abs(experimental[16]-.2)<1e-6);
 assert.equal(compatible[74],1);assert.equal(experimental[74],0);
+
+// Analytic projection: independent sphere geometry, axes and inverse scale.
+// The horizon is continuous and never divides by ray elevation.
+const near=(a,b,eps=1e-8)=>assert.ok(Math.abs(a-b)<eps,`${a} != ${b}`);
+for(const y of [-.01,0,.01,.15,.5,1]){
+ const x=Math.sqrt(1-y*y),uv=cloudDomeUV([x,y,0],1);
+ const t=x===0?.04:2*(uv[0]+.5)/x;
+ near((t*x)**2+(.96+t*y)**2,1);
+ near(uv[1],.5);
+ assert.ok(uv.every(Number.isFinite));
+}
+const east=cloudDomeUV([1,0,0],1),west=cloudDomeUV([-1,0,0],1);
+near(east[0]-west[0],.28);
+near(cloudDomeUV([0,0,-1],1)[1],.36);
+near(cloudDomeUV([0,0,1],1)[1],.64);
+near(cloudDomeUV([1,0,0],.5)[0]-.5,2*(east[0]-.5));
+assert.ok(Math.abs(cloudDomeUV([1,.0001,0],1)[0]-east[0])<.001);
+assert.equal(cloudDomeUV([0,0,0],1),null);
+assert.equal(cloudDomeUV([1,0,0],0),null);
+console.log('Cloud dome intersections, axes, scale and horizon continuity passed');
