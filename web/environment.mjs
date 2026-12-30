@@ -70,7 +70,36 @@ export function packEnvironment(s,view,seconds=0,cloudReady=false,waterReady=fal
   sunReady?1:0,moonReady?1:0,scalar(s.glow?.[0],5,.01,100),scalar(s.glow?.[2],-.48,-4,0)
  ]);
 }
-export const skyWGSL=ENV_WGSL+`
+// Analytic ray/dome intersection in Eclipse coordinates (+X east, -Z north).
+// Reference: Firestorm llvowlsky.cpp, lldrawpoolwlsky.cpp and llsettingssky.cpp.
+// Keep the camera inside a unit sphere at y=.96, independent of world position.
+export function cloudDomeUV(ray,scale){
+ const length=Math.hypot(...ray);
+ if(!length||!Number.isFinite(length)||!Number.isFinite(scale)||scale<.001)return null;
+ const [x,y,z]=ray.map(v=>v/length),h=.96;
+ const t=Math.sqrt(1-h*h+h*h*y*y)-h*y;
+ return [.5+(.5*x*t-1)/scale,.5+.5*z*t/scale];
+}
+const domeWGSL=`
+fn cloudDomeUV(ray:vec3f,scale:f32)->vec2f{
+ let h=.96;
+ let travel=sqrt(1.0-h*h+h*h*ray.y*ray.y)-h*ray.y;
+ return vec2f(.5)+vec2f(.5*ray.x*travel-1.0,.5*ray.z*travel)/max(scale,.001);
+}
+`;
+const atmosphereWGSL=`
+fn skyColor(ray:vec3f)->vec3f{
+ let el=max(ray.y,0.0);
+ let day=clamp(env.sun.w+.12+env.moon.w*.08,.05,1.0);
+ let path=env.optics.x*env.optics.y/max(.035,el+.035);
+ let extinction=max(env.zenith.rgb+vec3f(env.zenith.w),vec3f(.001));
+ let scatter=vec3f(1)-exp(-extinction*env.atmosphere.z*path);
+ let highSky=mix(env.zenith.rgb,env.horizon.rgb,.12);
+ let hazeColor=env.horizon.rgb+vec3f(env.horizon.w*.22);
+ return mix(mix(highSky,hazeColor,clamp(scatter,vec3f(0),vec3f(1))),mix(env.horizon.rgb,env.zenith.rgb,pow(el,.43+env.zenith.w)),env.optics.z)*day;
+}
+`;
+export const skyWGSL=ENV_WGSL+domeWGSL+atmosphereWGSL+`
 @group(0) @binding(0) var<uniform> env:Env;
 @group(1) @binding(0) var smp:sampler;
 @group(1) @binding(1) var cloudTex:texture_2d<f32>;
@@ -93,14 +122,10 @@ struct V{@builtin(position) pos:vec4f,@location(0) ndc:vec2f};
  let ray=normalize(env.forward.xyz+env.right.xyz*i.ndc.x*env.forward.w*.57735+env.up.xyz*i.ndc.y*.57735);
  let el=max(ray.y,0.0);
  let day=clamp(env.sun.w+.12+env.moon.w*.08,.05,1.0);
- // Bounded optical path approximation; the EEP density controls how much
- // haze accumulates toward the horizon, not the colour gradient alone.
  let path=env.optics.x*env.optics.y/max(.035,el+.035);
- let extinction=max(env.zenith.rgb+vec3f(env.zenith.w),vec3f(.001));
- let scatter=vec3f(1)-exp(-extinction*env.atmosphere.z*path);
- let highSky=mix(env.zenith.rgb,env.horizon.rgb,.12);
+ let scatter=vec3f(1)-exp(-max(env.zenith.rgb+vec3f(env.zenith.w),vec3f(.001))*env.atmosphere.z*path);
  let hazeColor=env.horizon.rgb+vec3f(env.horizon.w*.22);
- let sky=mix(mix(highSky,hazeColor,clamp(scatter,vec3f(0),vec3f(1))),mix(env.horizon.rgb,env.zenith.rgb,pow(el,.43+env.zenith.w)),env.optics.z)*day;
+ let sky=skyColor(ray);
  let sa=clamp(dot(ray,env.sun.xyz),-1.0,1.0);
  let glow=env.sun.w*mix(clamp(pow(max(.002,(1.0-sa)*env.celestial.z),env.celestial.w)*.035,0.0,1.0),pow(max(sa,0.0),24.0)*.20+pow(max(sa,0.0),450.0/max(env.sunlight.w,.1))*.7,env.optics.z);
  let suv=discUV(ray,env.sun.xyz,max(.002,.012*env.sunlight.w));
@@ -114,23 +139,21 @@ struct V{@builtin(position) pos:vec4f,@location(0) ndc:vec2f};
  var background=sky+env.sunlight.rgb*glow;
  background=mix(background,mix(env.sunlight.rgb,sunImage.rgb,env.celestial.x),sunAlpha);
  background=mix(background,mix(vec3f(.7,.78,1),moonImage.rgb,env.celestial.y),moonAlpha);
- // Dome coordinates have no singularity at the horizon. EEP cloud scale
- // represents the size of the pattern; the two density vectors offset a
- // coarse and a fine octave independently.
- let uv=vec2f(-ray.x,ray.z)*.5/(1.0+el)/max(env.cloudMotion.z,.01);
- let scroll=env.cloudMotion.xy*env.atmosphere.w*.001;
+ // Both colour modes share the spherical projection. EEP scroll is
+ // measured in hundredths of a texture unit per second, with horizontal reversal.
+ let uv=cloudDomeUV(ray,env.cloudMotion.z);
+ let scroll=env.cloudMotion.xy*vec2f(-.01,.01)*env.atmosphere.w;
  let coarse=textureSample(cloudTex,smp,uv+env.cloudDensity.xy+scroll).r;
- let detail=textureSample(cloudTex,smp,uv*16.0+env.cloudDetail.xy+scroll).r;
+ let detail=textureSample(cloudTex,smp,uv*16.0+env.cloudDetail.xy).r;
  let coverage=clamp(env.cloud.w+(coarse-.5)*.8+(detail-.5)*clamp(env.cloudDetail.z,0.0,2.0)*.35-env.cloudDensity.w*.12,0.0,1.0);
- let clouds=smoothstep(.25,.55,coverage)*clamp(env.cloudDensity.z,0.0,1.0)*env.cloudMotion.w*smoothstep(0.0,.13,el)*select(0.0,1.0,env.cloudMotion.z>.001);
+ let fade=smoothstep(0.0,.13,el)*env.cloudMotion.w*select(0.0,1.0,env.cloudMotion.z>.001);
+ let clouds=smoothstep(.25,.55,coverage)*clamp(env.cloudDensity.z,0.0,1.0)*fade;
  let cloudLight=mix(env.cloud.rgb*(.45+day*.55),hazeColor*day,scatter*.6);
- let oldUV=ray.xz/max(el,.15)*env.cloudMotion.z+scroll;
- let noise=textureSample(cloudTex,smp,oldUV).r;
- let oldClouds=smoothstep(1.0-env.cloud.w-.1,1.0-env.cloud.w+.1,noise)*env.cloudMotion.w*env.cloud.w*smoothstep(.10,.30,el);
- let col=mix(mix(background,cloudLight,clouds),mix(background,env.cloud.rgb*day,oldClouds),env.optics.z);
+ let compatibleClouds=smoothstep(1.0-env.cloud.w-.1,1.0-env.cloud.w+.1,coarse)*env.cloud.w*fade;
+ let col=mix(mix(background,cloudLight,clouds),mix(background,env.cloud.rgb*day,compatibleClouds),env.optics.z);
  return vec4f(clamp(col,vec3f(0),vec3f(1)),1);
 }`;
-export const waterWGSL=ENV_WGSL+`
+export const waterWGSL=ENV_WGSL+atmosphereWGSL+`
 struct Camera{viewProjection:mat4x4f};
 @group(0) @binding(0) var<uniform> camera:Camera;
 @group(1) @binding(0) var<uniform> env:Env;
@@ -146,13 +169,13 @@ struct V{@builtin(position) pos:vec4f,@location(0) world:vec3f};
  let ripples=(n1+n2)*env.waterParams.z*.12*env.waterParams.w*exp(-d/500.0);
  let n=normalize(vec3f(ripples.x,1,ripples.y));
  let fresnel=clamp(env.waterParams.y+env.waterParams.x*pow(1.0-clamp(abs(dot(view,n)),0.0,1.0),5.0),0.0,1.0);
- let day=clamp(env.sun.w+.12,.08,1.0);
+ let day=clamp(env.sun.w+.12+env.moon.w*.08,.05,1.0);
  let reflected=reflect(-view,n);
- let sky=mix(env.horizon.rgb,env.zenith.rgb,clamp(reflected.y,0.0,1.0))*day;
+ let sky=skyColor(reflected);
  let glint=pow(max(dot(reflected,env.sun.xyz),0.0),120.0)*env.sun.w*.75;
  let base=mix(env.water.rgb*day,sky,fresnel)+env.sunlight.rgb*glint;
  let fog=1.0-exp(-d*max(env.water.w,.1)*.00007);
- return vec4f(clamp(mix(base,env.horizon.rgb*day,fog),vec3f(0),vec3f(1)),.78+fresnel*.2);
+ return vec4f(clamp(mix(base,skyColor(vec3f(1,0,0)),fog),vec3f(0),vec3f(1)),.78+fresnel*.2);
 }`;
 
 
