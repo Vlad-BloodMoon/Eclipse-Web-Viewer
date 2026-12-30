@@ -73,7 +73,7 @@ export async function activateLive(core, callbacks) {
     loader?.stop();loader=null;worker?.terminate();worker=null;workerBusy=false;arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
     form.querySelectorAll('input,select').forEach(e=>e.disabled=false);
     callbacks.setOfflineControls(true);
-    connection.textContent='Offline'; status.textContent=message;chatInput.disabled=true;chatSend.disabled=true;chatState.textContent='Disconnected';document.querySelector('.mode').textContent='Offline';callbacks.workspace.connection(false);loginLayer.hidden=false;
+    connection.textContent='Offline';document.querySelector('#region-discovery').textContent='Offline'; status.textContent=message;chatInput.disabled=true;chatSend.disabled=true;chatState.textContent='Disconnected';document.querySelector('.mode').textContent='Offline';callbacks.workspace.connection(false);loginLayer.hidden=false;
   }
   function startSceneWorker(active){
     worker?.terminate();workerBusy=false;receivedObjects=0;uploadMs=0;
@@ -104,6 +104,8 @@ export async function activateLive(core, callbacks) {
     try {
       const result=await request('events',{headers:auth()});resultBacklog=result.backlog??0;
       if(session!==active)return;
+      const discovery=document.querySelector('#region-discovery'),neighbors=result.regionDiscovery;
+      if(discovery)discovery.textContent=neighbors?('Event queue: '+neighbors.state+' · '+neighbors.announced+' announced · '+neighbors.correlated+' matched · '+neighbors.rejected+' rejected · '+neighbors.transitions+' transition notices (rendering pending)'):'Not reported by this relay';
       const objectEvents=[];
       for(const event of result.events){
         if(event.type==='status')status.textContent=event.message;
@@ -182,6 +184,7 @@ export async function activateLive(core, callbacks) {
     if(session)fetch('./api/logout',{method:'POST',headers:auth(),keepalive:true}).catch(()=>{});
   });
 }
+
 
 
 
