@@ -14,7 +14,7 @@ CONCURRENT_ASSETS=4
 RAW_CONCURRENT_ASSETS=6
 DISK_LIMIT=512*1024*1024
 DISK_FILES=4096
-CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset','ExtEnvironment','EnvironmentSettings','RenderMaterials')
+CAP_NAMES=('GetTexture','GetMesh','GetMesh2','ViewerAsset','ExtEnvironment','EnvironmentSettings','RenderMaterials','EventQueueGet')
 class AssetError(Exception): pass
 class AssetBusy(AssetError): pass
 class AssetTimeout(AssetError): pass
@@ -334,6 +334,7 @@ class Assets:
         finally:
             if global_slots:global_slots.release()
             self.slots.release()
+
 
 
 
