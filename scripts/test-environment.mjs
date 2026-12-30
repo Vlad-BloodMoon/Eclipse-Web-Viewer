@@ -46,3 +46,10 @@ assert.ok(Math.abs(cloudDomeUV([1,.0001,0],1)[0]-east[0])<.001);
 assert.equal(cloudDomeUV([0,0,0],1),null);
 assert.equal(cloudDomeUV([1,0,0],0),null);
 console.log('Cloud dome intersections, axes, scale and horizon continuity passed');
+
+// EEP controls must not be silently clipped to the old prototype ranges.
+const extended=packEnvironment({haze_horizon:2.5,haze_density:4.7,density_multiplier:.25,distance_multiplier:125,cloud_scroll:[-42,48],gamma:12,glow:[5,0,3]},Array(16).fill(0),0,false,false,false,false,false);
+near(extended[19],2.5);near(extended[23],4.7,1e-6);near(extended[46],.25);near(extended[73],125);near(extended[52],-42);near(extended[53],48);near(extended[35],12);near(extended[79],3);
+const defaults=packEnvironment({},Array(16).fill(0),0,false,false,false,false,false);
+near(defaults[16],.4954,1e-6);near(defaults[23],.7,1e-6);near(defaults[32],.25);
+console.log('EEP reference control ranges and missing-field defaults passed');
