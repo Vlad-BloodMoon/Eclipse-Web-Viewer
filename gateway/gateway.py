@@ -1,6 +1,6 @@
 """Eclipse Gateway: local development or opt-in bounded HTTPS relay."""
 import argparse, base64, collections, hashlib, http.server, ipaddress, json, math
-import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client
+import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client, xml.etree.ElementTree as ET
 import lludp as udp
 from relay import Admission
 from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,RAW_CONCURRENT_ASSETS,warm_texture_decoder,texture_alpha,origin as cap_origin
@@ -14,6 +14,57 @@ class GatewayError(Exception): pass
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
+
+GRID_INFO_LIMIT=64*1024
+
+def grid_info_url(login_uri):
+    # Discovery is restricted to the configured login origin, not user input.
+    u=urllib.parse.urlsplit(login_uri)
+    return urllib.parse.urlunsplit((u.scheme,u.netloc,'/get_grid_info','',''))
+
+def parse_grid_info(raw):
+    if len(raw)>GRID_INFO_LIMIT: raise ValueError('Grid info too large')
+    xml=raw.decode('utf-8-sig')
+    if '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper(): raise ValueError('Invalid grid info')
+    root=ET.fromstring(xml)
+    if root.tag!='gridinfo': raise ValueError('Invalid grid info root')
+    result={}
+    for key in ('gridname','gridnick','welcome','register','password','help','about'):
+        value=(root.findtext(key) or '').strip()
+        if not value or len(value)>2048 or any(ord(c)<32 or ord(c)==127 for c in value): continue
+        if key in ('gridname','gridnick'):
+            result[key]=value[:128]
+            continue
+        try:
+            u=urllib.parse.urlsplit(value)
+            if u.scheme!='https' or not u.hostname or u.username is not None or u.password is not None or '\\' in value: continue
+            if u.port is not None and not 1<=u.port<=65535: continue
+        except ValueError: continue
+        result[key]=value
+    return result
+
+def fetch_grid_info(login_uri):
+    opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
+    request=urllib.request.Request(grid_info_url(login_uri),headers={'User-Agent':'Eclipse-Web-Viewer/'+VERSION,'Accept':'application/xml, text/xml'})
+    with opener.open(request,timeout=3) as response:
+        return parse_grid_info(response.read(GRID_INFO_LIMIT+1))
+
+class GridInfoCache:
+    def __init__(self,login_uri):
+        self.login_uri=login_uri
+        self.lock=threading.Lock()
+        self.value={}
+        self.expires=0
+    def get(self):
+        if time.monotonic()<self.expires: return self.value
+        if not self.lock.acquire(blocking=False): return self.value
+        try:
+            if time.monotonic()>=self.expires:
+                try: self.value=fetch_grid_info(self.login_uri)
+                except (OSError,ValueError,ET.ParseError): pass
+                finally: self.expires=time.monotonic()+300
+            return self.value
+        finally: self.lock.release()
 
 def dimension(value):
     n=int(value)
@@ -249,7 +300,7 @@ class Gateway(http.server.ThreadingHTTPServer):
             print('Relay request failed ('+type(sys.exc_info()[1]).__name__+').',file=sys.stderr,flush=True);return
         super().handle_error(request,client_address)
     def __init__(self,config,web_dir):
-        self.config=config; self.web_dir=web_dir
+        self.config=config; self.web_dir=web_dir; self.grid_info=GridInfoCache(config.login_uri)
         self.session=None; self.session_lock=threading.Lock()
         self.public=bool(config.public_origin);self.admission=Admission(config.max_sessions);self.http_slots=threading.BoundedSemaphore(config.max_http_requests)
         super().__init__(('127.0.0.1',config.port),Handler)
@@ -297,6 +348,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not self.trusted(): self.reply(403,{'error':'Local gateway only.'}); return
         if self.path=='/api/config':
             self.reply(200,{'gateway':VERSION,'loginUri':self.server.config.login_uri,'insecure':self.server.config.insecure,'assetConcurrency':min(self.server.config.max_asset_transfers,RAW_CONCURRENT_ASSETS if self.server.config.raw_textures else CONCURRENT_ASSETS),'bandwidthKbps':self.server.config.bandwidth_kbps,'assetCache':bool(self.server.config.asset_cache),'publicRelay':self.server.public,'rawTextures':self.server.config.raw_textures}); return
+        if self.path=='/api/grid-info':
+            self.reply(200,self.server.grid_info.get());return
         if self.path=='/api/events':
             session=self.authorized()
             if not session: self.reply(401,{'error':'No session.'}); return
