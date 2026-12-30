@@ -9,6 +9,8 @@ def llsd(value):
         elif isinstance(v,list):
             e=ET.Element('array')
             for val in v:e.append(item(val))
+        elif isinstance(v,bool):
+            e=ET.Element('boolean');e.text='true' if v else 'false'
         else:
             e=ET.Element('real' if isinstance(v,(float,int)) else 'string');e.text=str(v)
         return e
@@ -38,6 +40,30 @@ class EnvironmentTests(unittest.TestCase):
         out=environment_snapshot(llsd({'environment':{'day_cycle':{'frames':{'s':sky},'tracks':[[],[{'key_keyframe':0,'key_name':'s'}]]}}}))
         self.assertEqual(out['horizon'],[.2,.3,.4]);self.assertEqual(out['density'],[.1,.2,.6]);self.assertEqual(out['haze_density'],.7);self.assertEqual(out['distance_multiplier'],.8)
         self.assertEqual(out['cloud_density'],[1,.5,.9]);self.assertEqual(out['sun_id'],uid.replace('-',''));self.assertNotIn('private',out)
+    def test_legacy_controls(self):
+        sky={'haze_density':[.8,0,0,0],'haze_horizon':[1.5,0,0,0],
+             'density_multiplier':[.25,0,0,0],'distance_multiplier':[25,0,0,0],
+             'cloud_scroll_rate':[12.5,9],'enable_cloud_scroll':[True,False],
+             'cloud_shadow':[.65,0,0,0],'cloud_scale':[.9,0,0,0],
+             'max_y':[1605,0,0,0],'gamma':[1.2,0,0,0],'star_brightness':.8}
+        out=environment_snapshot(llsd([{},[],{'sky':sky},{}]))
+        self.assertEqual(out['cloud_scroll'],[2.5,0])
+        self.assertEqual(out['haze_horizon'],1.5)
+        self.assertEqual(out['haze_density'],.8)
+        self.assertEqual(out['density_multiplier'],.25)
+        self.assertEqual(out['distance_multiplier'],25)
+        self.assertEqual(out['cloud_shadow'],.65)
+        self.assertEqual(out['cloud_scale'],.9)
+        self.assertEqual(out['max_y'],1605)
+        self.assertEqual(out['gamma'],1.2)
+        self.assertEqual(out['star_brightness'],200)
+    def test_eep_nested_ambient(self):
+        sky={'type':'sky','ambient':[.1,.2,.3],'legacy_haze':{'ambient':[.8,.7,.6]},
+             'cloud_scroll_rate':[12.5,9],'star_brightness':.8}
+        out=environment_snapshot(llsd({'environment':{'day_cycle':{'frames':{'s':sky},'tracks':[[],[{'key_keyframe':0,'key_name':'s'}]]}}}))
+        self.assertEqual(out['ambient'],[.8,.7,.6])
+        self.assertEqual(out['cloud_scroll'],[12.5,9])
+        self.assertEqual(out['star_brightness'],.8)
     def test_empty_invalid(self):
         self.assertIsNone(environment_snapshot(llsd({'environment':{'day_cycle':{'frames':{},'tracks':[]}}})))
         with self.assertRaises(ValueError):environment_snapshot(b'<!DOCTYPE llsd><llsd/>')
