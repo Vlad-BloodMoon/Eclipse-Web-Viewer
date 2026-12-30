@@ -3,6 +3,7 @@ import argparse, base64, collections, hashlib, http.server, ipaddress, json, mat
 import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client, xml.etree.ElementTree as ET
 import lludp as udp
 from relay import Admission
+from event_queue import EventQueue, RegionDiscovery
 from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,RAW_CONCURRENT_ASSETS,warm_texture_decoder,texture_alpha,origin as cap_origin
 
 MAX_RESPONSE=2*1024*1024
@@ -126,6 +127,8 @@ class Session:
         self.event_limit=4*1024*1024 if getattr(self.assets.config,'public_origin',None) else 32*1024*1024
         self.last_poll=time.monotonic(); self.stop=threading.Event()
         self.thread=None; self.closed=False
+        self.discovery=RegionDiscovery(self.assets.config,self.agent,self.address)
+        self.eq=None; self.eq_state="unavailable"; self.eq_thread=None
         self.seq=0; self.pending={}; self.seen=collections.OrderedDict()
         self.started=time.monotonic(); self.last_rx=self.started; self.last_update=0.
         self.chat=collections.deque(maxlen=8); self.cache_misses=collections.OrderedDict(); self.last_cache=0.; self.last_chat=0.
@@ -151,7 +154,7 @@ class Session:
             events=[];total=0
             while self.events and len(events)<512 and (not events or total+self.events[0][1]<=1024*1024):
                 event,size=self.events.popleft();self.event_bytes-=size;total+=size;events.append(event)
-            return {'events':events,'closed':self.closed,'dropped':self.layers_dropped,'backlog':len(self.events),'cacheMisses':len(self.cache_misses)}
+            return {'events':events,'closed':self.closed,'dropped':self.layers_dropped,'backlog':len(self.events),'cacheMisses':len(self.cache_misses),'regionDiscovery':{**self.discovery.snapshot(),'state':self.eq_state}}
 
     def send(self,msg,body,reliable=False,zero=False):
         self.seq=(self.seq+1)&0xffffffff
@@ -164,12 +167,20 @@ class Session:
         try:
             names=self.assets.negotiate()
             self.event('caps',ready=True,names=names)
+            with self.assets.lock: eq_url=self.assets.caps.get('EventQueueGet')
+            if eq_url and not self.stop.is_set():
+                self.eq=EventQueue(self.assets.config,eq_url,self.stop,self.discovery.consume,self.set_eq_state)
+                self.eq_thread=threading.Thread(target=self.eq.run,daemon=True)
+                self.eq_thread.start()
             environment=self.assets.environment()
             self.event('environment',settings=environment)
         except AssetError as exc:
             self.event('caps',ready=False,message=str(exc))
         except Exception:
             self.event('caps',ready=False,message='Seed capability negotiation failed; check the grid CAPS configuration.')
+
+    def set_eq_state(self,state):
+        self.eq_state=state
 
     def start_movement(self):
         if not self.movement:
@@ -271,6 +282,8 @@ class Session:
         except (OSError,GatewayError,struct.error):
             self.event('status',message='Simulator circuit ended or timed out.')
         finally:
+            self.stop.set()
+            if self.eq: self.eq.close()
             try: self.send(udp.LOGOUT,self.agent.bytes+self.session.bytes,True)
             except OSError: pass
             self.sock.close()
@@ -531,6 +544,7 @@ def main():
         server.server_close()
 
 if __name__=='__main__': main()
+
 
 
 
