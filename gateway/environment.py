@@ -22,6 +22,10 @@ def parse_llsd(data):
             n=float(node.text or 0)
             if not math.isfinite(n): raise ValueError('Invalid environment number')
             return n
+        if node.tag=='boolean':
+            value=(node.text or '').strip().lower()
+            if value not in ('','0','1','true','false'): raise ValueError('Invalid LLSD boolean')
+            return value in ('1','true')
         if node.tag in ('string','uuid'): return node.text or ''
         return None
     return read(root[0])
@@ -51,8 +55,20 @@ def asset_id(v):
         return u.hex if u.int else None
     except (ValueError,TypeError,AttributeError): return None
 
-def clean_frame(frame,kind):
+def clean_frame(frame,kind,legacy=False):
     result={}
+    if legacy and kind=='sky':
+        # Legacy WindLight scalar controls were sometimes serialized as arrays.
+        # EEP stores the controls as real values and scroll as signed velocity.
+        frame=dict(frame)
+        for key in ('density_multiplier','distance_multiplier','haze_density','haze_horizon','cloud_scale','cloud_shadow','gamma','max_y'):
+            value=frame.get(key)
+            if isinstance(value,list) and value and finite(value[0]): frame[key]=value[0]
+        scroll=vec(frame,'cloud_scroll_rate',2)
+        if scroll is not None:
+            enabled=frame.get('enable_cloud_scroll')
+            frame['cloud_scroll_rate']=[v-10 if not isinstance(enabled,list) or len(enabled)<2 or enabled[i] not in (False,0) else 0 for i,v in enumerate(scroll)]
+        if finite(frame.get('star_brightness'),0,2): frame['star_brightness']*=250
     if kind=='sky' and isinstance(frame.get('legacy_haze'),dict):
         # Preserve the pre-Alpha14 flat/default palette for regression comparison.
         result['compat_haze']=True
@@ -63,7 +79,7 @@ def clean_frame(frame,kind):
         # EEP stores legacy atmospheric fields in this nested map. As in
         # viewers, a present nested setting takes precedence over flat values.
         frame=dict(frame)
-        for key in ('blue_horizon','blue_density','haze_horizon','haze_density','density_multiplier','distance_multiplier'):
+        for key in ('ambient','blue_horizon','blue_density','haze_horizon','haze_density','density_multiplier','distance_multiplier'):
             if key in frame['legacy_haze']: frame[key]=frame['legacy_haze'][key]
     if kind=='water':
         frame=dict(frame)
@@ -128,7 +144,7 @@ def environment_snapshot(data,now=None):
                         if track: result.update(min(track,key=lambda x:abs((x[0]-fraction+.5)%1-.5))[1])
     elif isinstance(value,list) and len(value)>=4 and isinstance(value[2],dict) and isinstance(value[3],dict):
         sky=next((v for v in value[2].values() if isinstance(v,dict)),{})
-        result={**clean_frame(sky,'sky'),**clean_frame(value[3],'water')}
+        result={**clean_frame(sky,'sky',legacy=True),**clean_frame(value[3],'water')}
         if result: result['source']='Legacy WindLight snapshot'
     if not result: return None
     rot=result.get('sun_rotation')
