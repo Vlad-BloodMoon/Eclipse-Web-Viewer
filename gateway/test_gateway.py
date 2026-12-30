@@ -142,7 +142,7 @@ class Tests(unittest.TestCase):
     def test_real_http_xmlrpc_udp_and_logout(self):
         agent,session=uuid.uuid4(),uuid.uuid4()
         sim=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);sim.bind(('127.0.0.1',0));sim.settimeout(.2)
-        simport=sim.getsockname()[1];seeded=threading.Event(); asset_id=uuid.uuid4(); seen=set();control_updates=[];stop=threading.Event();errors=[]
+        simport=sim.getsockname()[1];neighbor_port=simport+1 if simport<65535 else simport-1;seeded=threading.Event(); asset_id=uuid.uuid4(); seen=set();control_updates=[];stop=threading.Event();errors=[]
         # Separate HTTP server models OpenSimulator CAPS; scene updates
         # are withheld until the seed request arrives, as in recent OpenSim.
         image=io.BytesIO(); Image.new('RGB',(16,16),(220,190,130)).save(image,format='JPEG2000')
@@ -153,10 +153,20 @@ class Tests(unittest.TestCase):
                 self.send_response(200);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
             def do_POST(self):
                 raw=self.rfile.read(int(self.headers['Content-Length']))
-                if self.path!='/seed' or b'GetTexture' not in raw or b'GetMesh2' not in raw:
+                if self.path=='/eq':
+                    if b'<undef' in raw:
+                        from test_event_queue import response
+                        base='http://127.0.0.1:'+str(self.server.server_port)
+                        events=[{'message':'EnableSimulator','body':{'SimulatorInfo':[{'Handle':((1024<<32)|2048).to_bytes(8,'big'),'IP':b'\x7f\x00\x00\x01','Port':neighbor_port,'RegionSizeX':512,'RegionSizeY':256}]}},
+                                {'message':'EstablishAgentCommunication','body':{'agent-id':str(agent),'sim-ip-and-port':'127.0.0.1:'+str(neighbor_port),'seed-capability':base+'/child-secret'}}]
+                        self.output(response(1,*events),'application/llsd+xml')
+                    else:
+                        self.send_response(502);self.send_header('Content-Length','0');self.end_headers()
+                    return
+                if self.path!='/seed' or b'GetTexture' not in raw or b'GetMesh2' not in raw or b'EventQueueGet' not in raw:
                     self.send_error(400);return
                 base='http://127.0.0.1:'+str(self.server.server_port)
-                self.output(('<llsd><map><key>GetTexture</key><uri>'+base+'/texture</uri><key>GetMesh2</key><uri>'+base+'/mesh</uri></map></llsd>').encode(),'application/llsd+xml')
+                self.output(('<llsd><map><key>GetTexture</key><uri>'+base+'/texture</uri><key>GetMesh2</key><uri>'+base+'/mesh</uri><key>EventQueueGet</key><uri>'+base+'/eq</uri></map></llsd>').encode(),'application/llsd+xml')
                 seeded.set()
             def do_GET(self):
                 u=urllib.parse.urlsplit(self.path)
@@ -213,7 +223,7 @@ class Tests(unittest.TestCase):
             return dict(login='true',sim_ip='127.0.0.1',sim_port=simport,agent_id=str(agent),session_id=str(session),circuit_code=123,region_size_x=512,region_size_y=256,seed_capability=caporigin+'/seed')
         login.register_function(handle,'login_to_simulator')
         lt=threading.Thread(target=login.serve_forever,daemon=True);lt.start()
-        config=gateway.parse_config(['--no-asset-cache','--login-uri','http://127.0.0.1:'+str(login.server_address[1])+'/', '--sim-ip','127.0.0.1','--port-range',f'{simport}-{simport}','--caps-origin',caporigin,'--port','0'])
+        config=gateway.parse_config(['--no-asset-cache','--login-uri','http://127.0.0.1:'+str(login.server_address[1])+'/', '--sim-ip','127.0.0.1','--port-range',f'{simport}-{simport}','--port-range',f'{neighbor_port}-{neighbor_port}','--caps-origin',caporigin,'--port','0'])
         with tempfile.TemporaryDirectory() as temp:
             path=pathlib.Path(temp);(path/'index.html').write_text('test');config.asset_cache=path/'test-cache'
             server=gateway.Gateway(config,path)
@@ -247,6 +257,14 @@ class Tests(unittest.TestCase):
                 deadline=time.monotonic()+3
                 while time.monotonic()<deadline and not server.session.assets.ready: time.sleep(.05)
                 self.assertTrue(server.session.assets.ready)
+                deadline=time.monotonic()+3
+                while time.monotonic()<deadline:
+                    _,state=call('GET','/api/events',token=token)
+                    if state['regionDiscovery']['correlated']==1: break
+                    time.sleep(.05)
+                self.assertEqual(state['regionDiscovery']['announced'],1)
+                self.assertEqual(state['regionDiscovery']['correlated'],1)
+                self.assertNotIn('child-secret',json.dumps(state))
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':64},token=token)[0],200)
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1024},token=token)[0],200)
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1025},token=token)[0],400)
@@ -275,6 +293,8 @@ class Tests(unittest.TestCase):
                 self.assertEqual(call('POST','/api/logout',token=token)[0],200)
                 thread.join(timeout=3)
                 self.assertIn(udp.LOGOUT,seen)
+                server.session.eq_thread.join(timeout=2)
+                self.assertFalse(server.session.eq_thread.is_alive())
                 self.assertIn(udp.HANDSHAKE_REPLY,seen)
                 self.assertFalse(errors,errors)
             finally:
@@ -283,6 +303,7 @@ class Tests(unittest.TestCase):
                 thread.join(timeout=1);sim.close();login.shutdown();login.server_close();caps.shutdown();caps.server_close()
 
 if __name__=='__main__': unittest.main()
+
 
 
 
