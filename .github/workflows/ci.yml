@@ -32,6 +32,7 @@ jobs:
           node scripts/test-assets.mjs
           node scripts/test-math.mjs
           node scripts/test-environment.mjs
+          node scripts/test-grid-welcome.mjs
       - name: Build static web viewer
         run: bash scripts/build.sh
       - name: Verify terrain decoding and browser WASM imports
