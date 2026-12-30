@@ -19,6 +19,23 @@ def patch_fixture():
     return bytes(data)
 
 class Tests(unittest.TestCase):
+    def test_grid_info_metadata(self):
+        raw=b'<gridinfo><gridname>Example Grid</gridname><gridnick>example</gridnick><welcome>https://example.test/welcome?a=1&amp;b=2</welcome><register>http://example.test/signup</register><password>https://user@example.test/password</password><help>javascript:alert(1)</help><login>https://other.example.test/</login></gridinfo>'
+        self.assertEqual(gateway.parse_grid_info(raw),{'gridname':'Example Grid','gridnick':'example','welcome':'https://example.test/welcome?a=1&b=2'})
+        self.assertEqual(gateway.grid_info_url('http://127.0.0.1:8002/'), 'http://127.0.0.1:8002/get_grid_info')
+        for invalid in (b'<gridinfo><!DOCTYPE a></gridinfo>',b'<!DOCTYPE gridinfo [<!ENTITY x "x">]><gridinfo/>',b'<wrong/>',b'x'*(gateway.GRID_INFO_LIMIT+1)):
+            with self.assertRaises((ValueError,gateway.ET.ParseError)): gateway.parse_grid_info(invalid)
+    def test_grid_info_cache(self):
+        from unittest.mock import patch
+        cache=gateway.GridInfoCache('http://127.0.0.1:8002/')
+        with patch('gateway.fetch_grid_info',return_value={'gridname':'Example'}) as fetch:
+            self.assertEqual(cache.get(),{'gridname':'Example'})
+            self.assertEqual(cache.get(),{'gridname':'Example'})
+            fetch.assert_called_once_with('http://127.0.0.1:8002/')
+        cache.expires=0
+        with patch('gateway.fetch_grid_info',side_effect=TimeoutError()):
+            self.assertEqual(cache.get(),{'gridname':'Example'})
+
     def test_local_asset_cache(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as folder:
