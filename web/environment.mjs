@@ -53,21 +53,21 @@ export function packEnvironment(s,view,seconds=0,cloudReady=false,waterReady=fal
  const sun=direction(s.sun_rotation,vec(s.sun,[0,.8,-.6],-1,1)),moon=direction(s.moon_rotation,sun.map(x=>-x));
  const sunOn=clamp(sun[1]*8+.2,0,1),moonOn=clamp(moon[1]*8,0,1);
  return new Float32Array([...view,
-  ...vec(s.horizon,[.52,.75,.86],0,4),scalar(s.haze_horizon,.15),
-  ...vec(s.density,[.18,.38,.68],0,4),scalar(s.haze_density,.12,0,4),
+  ...vec(s.horizon,compatible?[.52,.75,.86]:[.4954,.4954,.6399],0,4),scalar(s.haze_horizon,compatible?.15:.19,0,5),
+  ...vec(s.density,compatible?[.18,.38,.68]:[.2447,.4487,.7599],0,4),scalar(s.haze_density,compatible?.12:.7,0,5),
   ...sun,sunOn,...vec(s.water,[.075,.29,.42]),scalar(s.water_fog_density,4,0,64),
-  ...vec(s.ambient,[.20,.20,.20],0,4),scalar(s.gamma,1,.1,8),
+  ...vec(s.ambient,compatible?[.20,.20,.20]:[.25,.25,.25],0,4),scalar(s.gamma,1,0,20),
   ...vec(s.sunlight,[1,.95,.85],0,4),scalar(s.sun_scale,1,.1,10),
   ...moon,moonOn*scalar(s.moon_brightness,.5,0,2),
-  scalar(s.moon_scale,1,.1,10),scalar(s.star_brightness,0,0,500),scalar(s.density_multiplier,.0001,0,.1),seconds%36000,
+  scalar(s.moon_scale,1,.1,10),scalar(s.star_brightness,0,0,500),scalar(s.density_multiplier,.0001,0,2),seconds%36000,
   ...vec(s.cloud_color,[.8,.8,.8],0,4),scalar(s.cloud_shadow,0),
-  ...vec(s.cloud_scroll,[0,0],-20,20),scalar(s.cloud_scale,.42,0,4),cloudReady?1:0,
+  ...vec(s.cloud_scroll,[0,0],-50,50),scalar(s.cloud_scale,.42,0,4),cloudReady?1:0,
   ...vec(s.wave1,[1,1],-20,20),...vec(s.wave2,[1,-1],-20,20),
   scalar(s.fresnel_scale,.4,0,2),scalar(s.fresnel_offset,.2,0,1),scalar(s.normal_scale?.[0],1,0,8),waterReady?1:0,
   ...vec(s.cloud_density,[1,.526,1],-20,20),scalar(s.cloud_variance,0,0,1),
   ...vec(s.cloud_detail,[1,.526,1],-20,20),scalar(s.droplet_radius,80,5,1024),
-  scalar(s.max_y,1605,1,10000),scalar(s.distance_multiplier,.8,0,10),compatible?1:0,scalar(s.ice_level,0),
-  sunReady?1:0,moonReady?1:0,scalar(s.glow?.[0],5,.01,100),scalar(s.glow?.[2],-.48,-4,0)
+  scalar(s.max_y,1605,1,10000),scalar(s.distance_multiplier,.8,0,1000),compatible?1:0,scalar(s.ice_level,0),
+  sunReady?1:0,moonReady?1:0,scalar(s.glow?.[0],5,.01,100),scalar(s.glow?.[2],-.48,-10,10)
  ]);
 }
 // Analytic ray/dome intersection in Eclipse coordinates (+X east, -Z north).
@@ -87,8 +87,42 @@ fn cloudDomeUV(ray:vec3f,scale:f32)->vec2f{
  return vec2f(.5)+vec2f(.5*ray.x*travel-1.0,.5*ray.z*travel)/max(scale,.001);
 }
 `;
+// Source-informed atmospheric scattering for the EEP path. The earlier
+// Compatible gradient remains solely as an internal regression baseline.
+// This is an independent bounded approximation of the skyF optical model,
+// not a complete port of Firestorm's HDR/tonemap/rainbow/halo pipeline.
 const atmosphereWGSL=`
+fn eepSkyColor(ray:vec3f)->vec3f{
+ // Intersect the reference sphere, then apply its local vertical bias.
+ let h=.96;
+ let travel=sqrt(1.0-h*h+h*h*ray.y*ray.y)-h*ray.y;
+ let relative=ray*(travel*15000.0)+vec3f(0,50,0);
+ let look=normalize(relative);
+ let height=select(32000.0,env.optics.x,look.y>=0.0);
+ let path=height/max(abs(look.y),.0001);
+ let sunUp=env.sun.y>=0.0;
+ let moonUp=env.moon.y>=0.0;
+ let lightDir=select(select(vec3f(0,-1,0),env.moon.xyz,moonUp),env.sun.xyz,sunUp);
+ let blue=max(env.zenith.rgb,vec3f(0));
+ let haze=max(env.zenith.w,0.0);
+ let extinction=max(blue+vec3f(haze),vec3f(.000001));
+ let lightDepth=(blue+vec3f(haze*.25))*env.atmosphere.z*env.optics.x;
+ let lit=env.sunlight.rgb*select(.7,1.0,sunUp)*exp(-lightDepth/max(.000001,max(look.y,0.0)+lightDir.y));
+ let optical=exp(-extinction*(path*env.atmosphere.z));
+ let directional=select(0.0,min(20.0,exp(clamp(log(max(.001,1.0-dot(look,lightDir))*env.celestial.z)*env.celestial.w,-20.0,3.0)))+.25,sunUp);
+ let blueResponse=env.horizon.rgb*blue/extinction;
+ let hazeResponse=vec3f(env.horizon.w*haze)/extinction;
+ let ambient=env.ambient.rgb;
+ let above=(blueResponse*(lit+ambient)+hazeResponse*(directional*lit+ambient))*(vec3f(1)-optical);
+ let shaded=lit*(1.0-env.cloud.w);
+ let underAmbient=ambient+max(vec3f(0),vec3f(1)-ambient)*env.cloud.w*.5;
+ let below=blueResponse*(shaded+underAmbient)+hazeResponse*(directional*shaded+underAmbient);
+ // The near-horizon contribution is dominated by the lower atmosphere.
+ let lowerWeight=vec3f(1)-sqrt(sqrt(optical));
+ return clamp(2.0*mix(above,below,lowerWeight),vec3f(0),vec3f(5));
+}
 fn skyColor(ray:vec3f)->vec3f{
+ if(env.optics.z<.5){return eepSkyColor(ray);}
  let el=max(ray.y,0.0);
  let day=clamp(env.sun.w+.12+env.moon.w*.08,.05,1.0);
  let path=env.optics.x*env.optics.y/max(.035,el+.035);
@@ -136,7 +170,7 @@ struct V{@builtin(position) pos:vec4f,@location(0) ndc:vec2f};
  let moonMask=discInside(muv,ray,env.moon.xyz)*env.moon.w;
  let sunAlpha=mix(1.0-smoothstep(.43,.5,length(suv-vec2f(.5))),sunImage.a,env.celestial.x)*sunMask;
  let moonAlpha=mix(1.0-smoothstep(.43,.5,length(muv-vec2f(.5))),moonImage.a,env.celestial.y)*moonMask;
- var background=sky+env.sunlight.rgb*glow;
+ var background=sky+env.sunlight.rgb*glow*env.optics.z;
  background=mix(background,mix(env.sunlight.rgb,sunImage.rgb,env.celestial.x),sunAlpha);
  background=mix(background,mix(vec3f(.7,.78,1),moonImage.rgb,env.celestial.y),moonAlpha);
  // Both colour modes share the spherical projection. EEP scroll is
