@@ -114,8 +114,8 @@ async function testEnvironment(device,camera,read){
  const texBind=p=>bind(p,p===sp?1:2,[{binding:0,resource:sampler},{binding:1,resource:tex.createView()},...(p===sp?[{binding:2,resource:tex.createView()},{binding:3,resource:tex.createView()}]:[])]);
  const sb=envBind(sp),wb=envBind(wp),st=texBind(sp),wt=texBind(wp),cam=bind(wp,0,[{binding:0,resource:{buffer:camera}}]);
  const view=[0,1,0,1,1,0,0,0,0,0,1,0,0,3,3,0];
- async function draw(s,p=sp,ready=false,celestial=false){
-  device.queue.writeBuffer(env,0,packEnvironment(s,view,10,ready,ready,celestial,celestial));device.queue.writeTexture({texture:tex},new Uint8Array([255,128,255,255]),{bytesPerRow:4},[1,1]);
+ async function draw(s,p=sp,ready=false,celestial=false,direction=view,compatible=true){
+  device.queue.writeBuffer(env,0,packEnvironment(s,direction,10,ready,ready,celestial,celestial,compatible));device.queue.writeTexture({texture:tex},new Uint8Array([255,128,255,255]),{bytesPerRow:4},[1,1]);
   const enc=device.createCommandEncoder(),pass=enc.beginRenderPass({colorAttachments:[{view:out.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:0}}]});
   pass.setPipeline(p);if(p===sp){pass.setBindGroup(0,sb);pass.setBindGroup(1,st);}else{pass.setBindGroup(0,cam);pass.setBindGroup(1,wb);pass.setBindGroup(2,wt);pass.setVertexBuffer(0,vb);}pass.draw(3);pass.end();
   enc.copyTextureToBuffer({texture:out},{buffer:read,bytesPerRow:256},[1,1]);device.queue.submit([enc.finish()]);await read.mapAsync(GPUMapMode.READ);const a=Array.from(new Uint8Array(read.getMappedRange()).slice(0,4));read.unmap();return a;
@@ -132,7 +132,14 @@ async function testEnvironment(device,camera,read){
  const blue=await draw({...day,water:[0,.2,.9],fresnel_scale:0,fresnel_offset:0},wp);
  const red=await draw({...day,water:[.9,.2,0],fresnel_scale:0,fresnel_offset:0},wp);
  if(!(blue[2]>blue[0]+60&&red[0]>red[2]+60))throw Error('water fog tint '+JSON.stringify([blue,red]));
- const error=await device.popErrorScope();if(error)throw Error(error.message);return 4;
+ // Clouds cannot colour rays below the horizon, in either palette mode.
+ const below=[1,-.05,0,1,0,0,1,0,.05,1,0,0,0,3,3,0];
+ for(const compatible of [true,false]){
+  const clear=await draw(day,sp,false,false,below,compatible);
+  const cloudy=await draw(day,sp,true,false,below,compatible);
+  if(clear.some((channel,i)=>channel!==cloudy[i]))throw Error('cloud below horizon '+JSON.stringify([compatible,clear,cloudy]));
+ }
+ const error=await device.popErrorScope();if(error)throw Error(error.message);return 6;
 }
 let result;try{result={ok:true,message:await test()};}catch(e){result={ok:false,message:String(e.stack??e)};}
 document.querySelector('#result').textContent=JSON.stringify(result);
