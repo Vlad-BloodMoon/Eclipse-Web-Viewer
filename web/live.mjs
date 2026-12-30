@@ -1,6 +1,7 @@
 import {clearAssetCache} from './asset-cache.mjs';
 import {environmentAssets} from './environment.mjs';
 import {AssetLoader} from './assets.mjs';
+import {loadGridWelcome} from './grid-welcome.mjs';
 // Login only for an explicitly advertised same-origin HTTPS relay or loopback.
 export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-16'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
 export async function activateLive(core, callbacks) {
@@ -28,6 +29,7 @@ export async function activateLive(core, callbacks) {
   warning.hidden=!config.insecure;
   consent.required=config.insecure;
   panel.hidden=false;
+  void loadGridWelcome();
   const cacheSetting=document.querySelector('#device-cache'),cacheClear=document.querySelector('#clear-device-cache');
   document.querySelector('#device-cache-settings').hidden=!config.rawTextures;
   if(config.rawTextures){try{cacheSetting.checked=localStorage.getItem('eclipse.asset-cache')!=='off';}catch{}
