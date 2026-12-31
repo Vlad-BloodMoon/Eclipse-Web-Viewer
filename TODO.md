@@ -1,12 +1,15 @@
 # TODO — Eclipse Web Viewer
 
-**Dernière mise à jour : 31 décembre 2026 — Alpha 20 installé, recette réelle NON VALIDÉE (château absent). Candidat actif `dev/alpha21-pilot`, code installé Alpha 20 1de364b. Correctif NoGeometry et flash : CI 52970917014 réussie, recette réelle encore ouverte.**  
+**Dernière mise à jour : 31 décembre 2026 — Alpha 21 installé, recette réelle PARTIELLE : château visible, cache chaud instantané selon le mainteneur. Branche active `dev/alpha21-pilot`.**
 **Ce fichier, [HANDOFF.md](HANDOFF.md) et [AGENTS.md](AGENTS.md) sont la source de vérité. Lire HANDOFF en premier pour les dernières mesures, priorités et procédures.**
 
 ## Lot Alpha 21
 - [x] Reproduire et corriger le transfert interrompu par un slot mesh NoGeometry ; vérifier LLSD, transfert et scène réelle du navigateur simulé.
 - [x] Empêcher le flash démo durant l'initialisation live ; réconciliation des ressources résidentes non livrées.
-- [ ] Confirmer l'installation et le rendu réel du château, mesurer le chargement. EEP, avatars, Freeland4 restent ouverts.
+- [x] Confirmer installation Alpha 21 et apparition réelle du château ; deuxième connexion cache chaud instantanée selon Mickaël (pas de mesure chronométrée).
+- [ ] Stabiliser déformations des meshes selon angle/distance (LOD, budget, domaines et transformations), optimiser textures à froid sans régression du cache.
+- [ ] Rotation avatar à gauche/droite vs pas latéraux, caméra arrière/avant, yeux, libre, hauteur/zoom et ciel ; suivre position/rotation du simulateur.
+- [ ] Compatibilité moteurs physiques ubODE, BulletSim et autres configurations OpenSim : serveur autoritatif, contrôles et états protocolaires, aucun moteur physique local concurrent ; tester collisions, saut, vol, transitions. EEP, avatars, Freeland4 restent ouverts.
 
 ## 1. Objectif et ordre des phases
 
