@@ -46,3 +46,22 @@ try{
  worker.postMessage({type:'build',options,force:true});assert.equal((await next()).result.batches[0].vertices,null);
 }finally{await worker.terminate();}
 console.log('Worker message transport and transferable vertex batches passed');
+
+ // Multi-region scene: identical local IDs remain independent, nested prims
+ // retain local transforms, and removal deletes only the neighbor's geometry.
+const multi=new SceneEngine(), key='0000040000000800';
+multi.packets([packet,{type:'neighbor-region',regionKey:key,offset:[512,0]},
+ {type:'neighbor-objects',regionKey:key,...packet},
+ {type:'neighbor-objects',regionKey:key,messageId:13,data:cat(head,u32(0),bin(compressed(2,1),2)).toString('base64')}]);
+let world=multi.build({...options,width:512,view:{eye:[256,20,25],at:[1,0,0],far:1024}});
+assert.equal(world.result.rendered,3);
+assert.deepEqual(world.items.find(o=>o.id===1).pos,[10,20,25]);
+assert.deepEqual(world.items.find(o=>o.id===key+':1').pos,[522,20,25]);
+assert.deepEqual(world.items.find(o=>o.id===key+':2').pos,[524,20,25]);
+assert(world.result.batches.some(b=>Array.from(b.vertices).some((n,i)=>i%b.stride===0&&n>250)));
+multi.packets([{type:'neighbor-objects',regionKey:key,messageId:16,data:cat(u8(1),u32(1)).toString('base64')}]);
+assert.equal(multi.build(options).result.rendered,1);
+multi.packets([{type:'neighbor-remove',regionKey:key}]);
+assert.equal(multi.build(options).items.length,1);
+console.log('Neighbor objects use separate local IDs, linksets and real world offsets');
+
