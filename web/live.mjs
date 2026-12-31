@@ -3,7 +3,7 @@ import {environmentAssets} from './environment.mjs';
 import {AssetLoader} from './assets.mjs';
 import {loadGridWelcome} from './grid-welcome.mjs';
 // Login only for an explicitly advertised same-origin HTTPS relay or loopback.
-export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-16'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
+export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-17'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
 export async function activateLive(core, callbacks) {
   const local=location.hostname==='127.0.0.1';
   if(!local&&location.protocol!=='https:')return;
