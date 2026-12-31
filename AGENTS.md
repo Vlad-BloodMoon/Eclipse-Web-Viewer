@@ -1,7 +1,7 @@
 # AGENTS.md — Eclipse Web Viewer
 
 ## Reprise
-Lire d'abord [HANDOFF.md](HANDOFF.md), [TODO.md](TODO.md), [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Vérifier HEAD GitHub de la branche active annoncée dans HANDOFF, pas main par défaut, et run CI/commit du dernier pilote. Au 31/12/2026 : dev/alpha20-pilot, livré 1de364b ; l'utilisateur est connecté, château toujours incomplet. Ne jamais partir d'un ancien dossier sans contrôle. Maintenir les documents à chaque session, y compris défauts observés et prochaine action.
+Lire d'abord [HANDOFF.md](HANDOFF.md), [TODO.md](TODO.md), [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Vérifier HEAD GitHub de la branche active annoncée dans HANDOFF, pas main par défaut, et run CI/commit du dernier pilote. Au 31/12/2026 : dev/alpha21-pilot candidat, Alpha 20 livré 1de364b ; l'utilisateur est connecté, château toujours incomplet. Ne jamais partir d'un ancien dossier sans contrôle. Maintenir les documents à chaque session, y compris défauts observés et prochaine action.
 
 ## Produit
 Viewer web généraliste OpenSimulator à parité fonctionnelle avec Firestorm : objets réels et vrai monde, menus/paramètres, ergonomie et usages, sans fausses fonctions. Eclipse garde une interface visuellement distincte, ressources autorisées, licences compatibles et notices conservées. Pas de reproduction d'artwork propriétaire. Ne pas remplacer un problème de rendu par un décor ou un avatar fictif.

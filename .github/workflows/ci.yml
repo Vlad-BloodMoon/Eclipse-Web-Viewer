@@ -1,7 +1,7 @@
 name: Web prototype CI
 on:
   push:
-    branches: [main, 'dev/eep-dome-world-next', 'perf/alpha19-pipeline', 'dev/alpha19-pilot', 'perf/alpha20-mesh-first', 'dev/alpha20-pilot', 'fix/alpha21-mesh-delivery']
+    branches: [main, 'dev/eep-dome-world-next', 'perf/alpha19-pipeline', 'dev/alpha19-pilot', 'perf/alpha20-mesh-first', 'dev/alpha20-pilot', 'fix/alpha21-mesh-delivery', 'dev/alpha21-pilot']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -54,27 +54,27 @@ jobs:
       - name: Load dense world through real browser with mock gateway
         run: python3 scripts/test-webgpu-materials.py --dense
       - name: Load delayed Welcome-sized mock assets through the browser
-        if: github.ref_name == 'perf/alpha20-mesh-first' || github.ref_name == 'dev/alpha20-pilot' || github.ref_name == 'fix/alpha21-mesh-delivery'
+        if: github.ref_name == 'perf/alpha20-mesh-first' || github.ref_name == 'dev/alpha20-pilot' || github.ref_name == 'fix/alpha21-mesh-delivery' || github.ref_name == 'dev/alpha21-pilot'
         env:
           ECLIPSE_FIXTURE_WELCOME: "1"
         run: python3 scripts/test-webgpu-materials.py --dense
       - name: Assemble verified BloodMoon pilot candidate
-        if: github.ref_name == 'dev/alpha20-pilot'
+        if: github.ref_name == 'dev/alpha21-pilot'
         run: |
           for script in deploy/update-bloodmoon-pilot.sh deploy/rollback-bloodmoon-pilot.sh; do bash -n "$script"; done
           mkdir -p pilot-artifact
-          tar -czf pilot-artifact/eclipse-alpha20-server.tar.gz dist gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py gateway/neighbor_circuits.py deploy
-          tar -tzf pilot-artifact/eclipse-alpha20-server.tar.gz > /tmp/eclipse-pilot-files.txt
+          tar -czf pilot-artifact/eclipse-alpha21-server.tar.gz dist gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py gateway/neighbor_circuits.py deploy
+          tar -tzf pilot-artifact/eclipse-alpha21-server.tar.gz > /tmp/eclipse-pilot-files.txt
           for path in dist/index.html dist/eclipse_core.wasm dist/world-water.mjs dist/neighbor-terrain-worker.mjs dist/grid-welcome.mjs gateway/neighbor_circuits.py deploy/update-bloodmoon-pilot.sh deploy/rollback-bloodmoon-pilot.sh; do
             grep -Fxq "$path" /tmp/eclipse-pilot-files.txt
           done
-          cp deploy/ALPHA20-TEST.md pilot-artifact/
+          cp deploy/ALPHA21-TEST.md pilot-artifact/
           printf '%s\n' "$GITHUB_SHA" > pilot-artifact/COMMIT.txt
-          (cd pilot-artifact; sha256sum eclipse-alpha20-server.tar.gz > SHA256SUMS)
+          (cd pilot-artifact; sha256sum eclipse-alpha21-server.tar.gz > SHA256SUMS)
       - uses: actions/upload-artifact@v4
-        if: github.ref_name == 'dev/alpha20-pilot'
+        if: github.ref_name == 'dev/alpha21-pilot'
         with:
-          name: eclipse-alpha20-bloodmoon-pilot
+          name: eclipse-alpha21-bloodmoon-pilot
           path: pilot-artifact/
           retention-days: 7
       - uses: actions/upload-artifact@v4

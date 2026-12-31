@@ -3,7 +3,7 @@ import {environmentAssets} from './environment.mjs';
 import {AssetLoader} from './assets.mjs';
 import {loadGridWelcome} from './grid-welcome.mjs';
 // Login only for an explicitly advertised same-origin HTTPS relay or loopback.
-export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-20'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
+export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-21'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
 export function parseAvatarName(value){
   const parts=String(value??'').trim().split(/\s+/);
   const first=parts.shift()??'',last=parts.join(' ');

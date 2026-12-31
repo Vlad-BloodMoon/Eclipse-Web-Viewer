@@ -4,7 +4,7 @@ A browser-native, open-source 3D viewer for OpenSimulator. The goal is to keep r
 
 **Status: World Alpha 20 — live HTTPS pilot, installed on BloodMoon; visual acceptance FAILED / in progress.** Real login and client-side rendering work without installation. Mesh-heavy region loading and missing castle geometry, shared EEP fidelity, avatars and full viewer functionality remain incomplete. See the [live handover](HANDOFF.md) for verified measurements and outstanding defects. GitHub Pages is an offline preview only.
 
-**Project roadmap / handover:** start with [HANDOFF.md](HANDOFF.md), [TODO.md](TODO.md) and [AGENTS.md](AGENTS.md). Active code branch: `dev/alpha20-pilot`, delivered code `1de364b35b78386dc5012f37da4dcdcf3a74668c`; main may be older. Firestorm is the functional reference; Eclipse uses its own distinct implementation and interface. Only release after a coherent batch, verified CI and package.
+**Project roadmap / handover:** start with [HANDOFF.md](HANDOFF.md), [TODO.md](TODO.md) and [AGENTS.md](AGENTS.md). Active candidate branch: `dev/alpha21-pilot` (NoGeometry delivery fix and startup; prerequisite CI [52970917014](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52970917014) passed). Last installed code, `dev/alpha20-pilot`, `1de364b35b78386dc5012f37da4dcdcf3a74668c`; main may be older. Firestorm is the functional reference; Eclipse uses its own distinct implementation and interface. Only release after a coherent batch, verified CI and package. Alpha 21 still needs real acceptance.
 
 ## Build and run
 

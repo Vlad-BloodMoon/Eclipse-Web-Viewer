@@ -1,7 +1,12 @@
 # TODO — Eclipse Web Viewer
 
-**Dernière mise à jour : 31 décembre 2026 — Alpha 20 installé, recette réelle NON VALIDÉE (château absent). Branche active `dev/alpha20-pilot`, code livré 1de364b.**  
+**Dernière mise à jour : 31 décembre 2026 — Alpha 20 installé, recette réelle NON VALIDÉE (château absent). Candidat actif `dev/alpha21-pilot`, code installé Alpha 20 1de364b. Correctif NoGeometry et flash : CI 52970917014 réussie, recette réelle encore ouverte.**  
 **Ce fichier, [HANDOFF.md](HANDOFF.md) et [AGENTS.md](AGENTS.md) sont la source de vérité. Lire HANDOFF en premier pour les dernières mesures, priorités et procédures.**
+
+## Lot Alpha 21
+- [x] Reproduire et corriger le transfert interrompu par un slot mesh NoGeometry ; vérifier LLSD, transfert et scène réelle du navigateur simulé.
+- [x] Empêcher le flash démo durant l'initialisation live ; réconciliation des ressources résidentes non livrées.
+- [ ] Confirmer l'installation et le rendu réel du château, mesurer le chargement. EEP, avatars, Freeland4 restent ouverts.
 
 ## 1. Objectif et ordre des phases
 
