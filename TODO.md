@@ -3,6 +3,13 @@
 **Dernière mise à jour : 31 décembre 2026 — Alpha 21 installé, recette réelle PARTIELLE : château visible, cache chaud instantané selon le mainteneur. Branche active `dev/alpha21-pilot`.**
 **Ce fichier, [HANDOFF.md](HANDOFF.md) et [AGENTS.md](AGENTS.md) sont la source de vérité. Lire HANDOFF en premier pour les dernières mesures, priorités et procédures.**
 
+## Lot interne Alpha 22 — en attente CI
+**Lot interne Alpha 22 :** [env/LOD/textures](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha22-environment/ENVIRONMENT-ALPHA22.md), code `2dcd19fde98a9a02308632cd63507bafb8d8d09d`, [CI 52977396531](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52977396531). Navigation CI 52974578160 verte; lot combiné à vérifier. Alpha 21 reste installé. Cycle OpenSim par défaut authentique vérifié sur l'asset public, presets locaux, lune taille/alpha, diagnostic, hystérésis LOD et suppression requêtes texture sans gain. Tests Python/Node locaux verts ; GPU local indisponible (binaire Chromium absent), CI GPU requise. Aucun résultat de performance réelle encore.
+- [x] Navigation, rotation et caméra (CI navigation verte).
+- [x] Parseur et récupération du cycle par défaut OpenSim, taille/alpha de lune, presets locaux (tests locaux).
+- [x] Hystérésis LOD et priorité stable selon ancre; texture NoGeometry et amélioration sans gain évitées (tests locaux).
+- [ ] CI combinée, benchmarks comparatifs, recette réelle du château, de la caméra et de la lune. Parcelles, avatars, Freeland4 et performances froides encore ouvertes.
+
 ## Lot Alpha 21
 - [x] Reproduire et corriger le transfert interrompu par un slot mesh NoGeometry ; vérifier LLSD, transfert et scène réelle du navigateur simulé.
 - [x] Empêcher le flash démo durant l'initialisation live ; réconciliation des ressources résidentes non livrées.
