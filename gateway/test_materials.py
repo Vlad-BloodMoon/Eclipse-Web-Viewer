@@ -21,13 +21,17 @@ class MaterialTests(unittest.TestCase):
         with patch('assets.bounded_asset_get',return_value=self.envelope(compressed)) as get:
             self.assertEqual(self.assets.get('legacy',self.id.hex),compressed)
             self.assertEqual(self.assets.get('legacy',self.id.hex),compressed)
-            get.assert_called_once_with(self.config,self.assets.caps['RenderMaterials'],limit=MAX_MATERIAL,body=material_request(self.id))
+            get.assert_called_once()
+            self.assertEqual(get.call_args.args,(self.config,self.assets.caps['RenderMaterials']))
+            args=dict(get.call_args.kwargs);self.assertGreater(args['deadline'],0);self.assertLessEqual(args.pop('deadline'),12)
+            self.assertEqual(args,{'limit':MAX_MATERIAL,'body':material_request(self.id)})
     def test_material_on_viewer_asset(self):
         with patch('assets.bounded_asset_get',return_value=b'asset') as get:
             self.assertEqual(self.assets.get('pbr',self.id.hex),b'asset')
             _,url=get.call_args.args
             self.assertEqual(parse_qs(urlsplit(url).query),{'cap':['abc'],'material_id':[str(self.id)]})
-            self.assertEqual(get.call_args.kwargs,{'limit':MAX_MATERIAL})
+            args=dict(get.call_args.kwargs);self.assertGreater(args['deadline'],0);self.assertLessEqual(args.pop('deadline'),12)
+            self.assertEqual(args,{'limit':MAX_MATERIAL})
     def test_no_fallback_to_ungranted_caps(self):
         self.assets.caps.pop('RenderMaterials')
         with patch('assets.bounded_asset_get') as get:
@@ -50,3 +54,4 @@ class MaterialTests(unittest.TestCase):
         out=Image.open(io.BytesIO(texture_png(raw.getvalue(),data_map=True)))
         self.assertEqual(out.size,(1024,1))
         self.assertEqual(out.getpixel((0,0)),(220,80,40,0))
+
