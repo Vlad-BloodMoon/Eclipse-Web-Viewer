@@ -1,5 +1,7 @@
 # Reprise Eclipse — état au 31 décembre 2026
 
+**Candidat de livraison Alpha 22 :** [dev/alpha22-pilot](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/tree/dev/alpha22-pilot), commit `8d228b407cc97f4b9dfddd5eb69832d043626063`, [CI paquet 52977876736](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52977876736). CI développement 52977396531 entièrement réussie. Alpha 21 reste installé jusqu'à confirmation; vérifier le paquet du commit exact avant recette.
+
 **Développement interne actuel :** [dev/alpha22-environment](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/tree/dev/alpha22-environment), [HANDOFF](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha22-environment/HANDOFF.md), [CI 52977396531](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52977396531). Navigation validée en Chromium, lot EEP/LOD/textures à vérifier avant livraison. Alpha 21 installé.
 
 ## Lot interne suivant (non déployé)
