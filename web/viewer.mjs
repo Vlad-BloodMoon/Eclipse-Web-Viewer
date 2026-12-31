@@ -27,7 +27,7 @@ async function start() {
   if (!result.ok) throw new Error('WebAssembly module missing. Build the project first.');
   const { instance } = await WebAssembly.instantiate(await result.arrayBuffer());
   const core = instance.exports;
-  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, textureBytes=0,environment=null,environmentStart=0,environmentTimer=0,environmentBinds=new Map(),textureDemand=new Set(),textureEvictions=0,framePending=false;
+  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, neighborTerrain=new Map(), textureBytes=0,environment=null,environmentStart=0,environmentTimer=0,environmentBinds=new Map(),textureDemand=new Set(),textureEvictions=0,framePending=false;
   const budget=()=>Number(document.querySelector("#texture-memory").value)*1048576;
   const envMode=()=>document.querySelector("#environment-mode").value;
   const animationRate=()=>Number(document.querySelector("#environment-rate").value);
@@ -37,7 +37,7 @@ async function start() {
     if(environment)environmentTimer=setInterval(()=>{if(!document.hidden&&alive&&!framePending&&animationRate()>0&&performance.now()-lastDraw>=1000/animationRate())invalidate();},16);
     invalidate();
   }
-  function clearAssets(){for(const t of litBindings.values())t.buffer.destroy();litBindings.clear();for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;clearInterval(environmentTimer);environment=null;environmentBinds.clear();document.querySelector("#environment-status").textContent="Default preview";}
+  function clearAssets(){for(const key of neighborTerrain.keys())removeNeighborTerrain(key);for(const t of litBindings.values())t.buffer.destroy();litBindings.clear();for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();terrainConfig=null;terrainBinding=null;clearInterval(environmentTimer);environment=null;environmentBinds.clear();document.querySelector("#environment-status").textContent="Default preview";}
   function planFor(w,h,priority,old){
     const count=textures.size-(old?1:0),capacity=Math.max(count+1,textureDemand.size,1);
     const reserveEdge=capacity*128*128*4*1.34>budget()*.75?64:128;
@@ -61,7 +61,7 @@ async function start() {
     if(!plan){
       // Never recycle a texture still required by the visible scene.
       for(const [old,t] of textures){
-        if(textureDemand.has(old)||terrainConfig?.textures.includes(old)||old===id)continue;
+        if(textureDemand.has(old)||terrainConfig?.textures.includes(old)||[...neighborTerrain.values()].some(t=>t.config?.textures?.includes(old))||old===id)continue;
         t.texture.destroy();textures.delete(old);textureBytes-=t.bytes;textureEvictions++;evicted.push(old);
         plan=planFor(bitmap.width,bitmap.height,priority,previous);
         if(plan)break;
@@ -94,7 +94,20 @@ async function start() {
     staging?.destroy();
     if(previous){previous.texture.destroy();textureBytes-=previous.bytes;environmentBinds.clear();}
     textures.set(id,{texture,view:texture.createView(),alpha,bytes,w,h,sw,sh,reduced:w<sw||h<sh});textureBytes+=bytes;
-    if(terrainConfig?.textures.includes(id))terrainBinding=null;invalidate();return evicted;
+    if(terrainConfig?.textures.includes(id))terrainBinding=null;for(const t of neighborTerrain.values())if(t.config?.textures?.includes(id))t.binding=null;invalidate();return evicted;
+  }
+  function removeNeighborTerrain(key){const tile=neighborTerrain.get(key);if(!tile)return;tile.buffer?.destroy();tile.uniform?.destroy();neighborTerrain.delete(key);invalidate();}
+  function uploadNeighborTerrain(tile,metadata){
+    const old=neighborTerrain.get(tile.regionKey),size=tile.vertices.byteLength;
+    if(!size||tile.vertices.length!==tile.count*6)return;
+    let entry=old;
+    if(!entry){entry={uniform:device.createBuffer({size:48,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),binding:null,capacity:0};neighborTerrain.set(tile.regionKey,entry);}
+    if(entry.capacity>=size&&entry.buffer)device.queue.writeBuffer(entry.buffer,0,tile.vertices);
+    else{entry.buffer?.destroy();entry.buffer=makeBuffer(tile.vertices);entry.capacity=size;}
+    entry.count=tile.count;
+    if(entry.generation!==tile.generation){entry.generation=tile.generation;entry.binding=null;
+      entry.config=metadata.terrain?{...metadata.terrain,w:metadata.width,h:metadata.height,center:tile.center}:null;}
+    invalidate();
   }
   function setTerrainTextures(config,w,h){terrainConfig=config?{...config,w,h}:null;terrainBinding=null;invalidate();}
   const makeBuffer=(vertices)=>{if(!vertices.length)return null;const b=device.createBuffer({size:vertices.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});device.queue.writeBuffer(b,0,vertices);return b;};
@@ -283,11 +296,22 @@ async function start() {
   const terrainUniform=device.createBuffer({size:48,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const terrainLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},...Array.from({length:4},(_,i)=>({binding:i+1,visibility:GPUShaderStage.FRAGMENT,texture:{}})),{binding:5,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
   const landShader=device.createShaderModule({code:ENV_WGSL+
-    "struct Camera { viewProjection:mat4x4f } @group(0) @binding(0) var<uniform> camera:Camera; struct Terrain { low:vec4f, span:vec4f, size:vec4f }; @group(1) @binding(0) var smp:sampler; @group(1) @binding(1) var t0:texture_2d<f32>; @group(1) @binding(2) var t1:texture_2d<f32>; @group(1) @binding(3) var t2:texture_2d<f32>; @group(1) @binding(4) var t3:texture_2d<f32>; @group(1) @binding(5) var<uniform> land:Terrain; @group(2) @binding(0) var<uniform> env:Env; struct V { @builtin(position) pos:vec4f,@location(0) world:vec3f,@location(1) color:vec3f }; @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec3f)->V{var o:V;o.pos=camera.viewProjection*vec4f(p,1);o.world=p;o.color=c;return o;} fn interp(v:vec4f,p:vec2f)->f32{return mix(mix(v.x,v.z,p.x),mix(v.y,v.w,p.x),p.y);} @fragment fn fs(i:V)->@location(0) vec4f{let uv=i.world.xz/16.0;let local=clamp(vec2f(i.world.x/land.size.x+.5,.5-i.world.z/land.size.y),vec2f(0),vec2f(1));let low=interp(land.low,local);let span=max(interp(land.span,local),.1);let level=clamp((i.world.y-low)/span*3.0,0.0,3.0);let a=textureSample(t0,smp,uv).rgb;let b=textureSample(t1,smp,uv).rgb;let c=textureSample(t2,smp,uv).rgb;let d=textureSample(t3,smp,uv).rgb;let col=mix(mix(a,b,clamp(level,0.0,1.0)),mix(c,d,clamp(level-2.0,0.0,1.0)),clamp(level-1.0,0.0,1.0));let normal=normalize(cross(dpdx(i.world),dpdy(i.world)));let light=env.ambient.rgb+env.sunlight.rgb*max(dot(normal*select(-1.0,1.0,normal.y>0.0),env.sun.xyz),0.0)*env.sun.w;return vec4f(pow(max(col*light,vec3f(0)),vec3f(1.0/2.2)),1);}"
+    "struct Camera { viewProjection:mat4x4f } @group(0) @binding(0) var<uniform> camera:Camera; struct Terrain { low:vec4f, span:vec4f, size:vec4f }; @group(1) @binding(0) var smp:sampler; @group(1) @binding(1) var t0:texture_2d<f32>; @group(1) @binding(2) var t1:texture_2d<f32>; @group(1) @binding(3) var t2:texture_2d<f32>; @group(1) @binding(4) var t3:texture_2d<f32>; @group(1) @binding(5) var<uniform> land:Terrain; @group(2) @binding(0) var<uniform> env:Env; struct V { @builtin(position) pos:vec4f,@location(0) world:vec3f,@location(1) color:vec3f }; @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec3f)->V{var o:V;o.pos=camera.viewProjection*vec4f(p,1);o.world=p;o.color=c;return o;} fn interp(v:vec4f,p:vec2f)->f32{return mix(mix(v.x,v.z,p.x),mix(v.y,v.w,p.x),p.y);} @fragment fn fs(i:V)->@location(0) vec4f{let uv=i.world.xz/16.0;let local=clamp(vec2f((i.world.x-land.size.z)/land.size.x+.5,.5-(i.world.z-land.size.w)/land.size.y),vec2f(0),vec2f(1));let low=interp(land.low,local);let span=max(interp(land.span,local),.1);let level=clamp((i.world.y-low)/span*3.0,0.0,3.0);let a=textureSample(t0,smp,uv).rgb;let b=textureSample(t1,smp,uv).rgb;let c=textureSample(t2,smp,uv).rgb;let d=textureSample(t3,smp,uv).rgb;let col=mix(mix(a,b,clamp(level,0.0,1.0)),mix(c,d,clamp(level-2.0,0.0,1.0)),clamp(level-1.0,0.0,1.0));let normal=normalize(cross(dpdx(i.world),dpdy(i.world)));let light=env.ambient.rgb+env.sunlight.rgb*max(dot(normal*select(-1.0,1.0,normal.y>0.0),env.sun.xyz),0.0)*env.sun.w;return vec4f(pow(max(col*light,vec3f(0)),vec3f(1.0/2.2)),1);}"
   });
   const landPipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[cameraLayout,terrainLayout,envLayout]}),vertex:{module:landShader,entryPoint:'vs',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},fragment:{module:landShader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'},depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}});
   function landBind(){if(!terrainConfig)return null;const t=terrainConfig,available=t.textures.map(id=>textures.get(id)?.view);if(!available.some(Boolean))return null;if(!terrainBinding){const first=available.find(Boolean);device.queue.writeBuffer(terrainUniform,0,new Float32Array([...t.start,...t.range,t.w,t.h,0,0]));terrainBinding=device.createBindGroup({layout:terrainLayout,entries:[{binding:0,resource:sampler},...available.map((view,i)=>({binding:i+1,resource:view||first})),{binding:5,resource:{buffer:terrainUniform}}]});}return terrainBinding;}
 
+  function neighborLandBind(tile){
+    const t=tile.config;if(!t||!Array.isArray(t.textures)||t.textures.length!==4)return null;
+    const available=t.textures.map(id=>textures.get(id)?.view);
+    // Don't substitute an unrelated region texture when this region has not
+    // delivered any of its own terrain assets yet.
+    if(!available.some(Boolean))return null;
+    if(!tile.binding){const first=available.find(Boolean);
+      device.queue.writeBuffer(tile.uniform,0,new Float32Array([...t.start,...t.range,t.w,t.h,...t.center]));
+      tile.binding=device.createBindGroup({layout:terrainLayout,entries:[{binding:0,resource:sampler},...available.map((view,i)=>({binding:i+1,resource:view||first})),{binding:5,resource:{buffer:tile.uniform}}]});
+    }return tile.binding;
+  }
   let depth, width=0, height=0;
   let scheduled=false,lastDraw=0,fps=0;
   function viewState(w,h){
@@ -325,6 +349,13 @@ async function start() {
     pass.setPipeline(skyPipeline);pass.setBindGroup(0,envBinding);pass.setBindGroup(1,environmentBind("cloud",cloudView,sunView,moonView));pass.draw(3);
     pass.setPipeline(pipeline);pass.setBindGroup(0,binding);
     if(buffer&&count){const land=landBind();if(land){pass.setPipeline(landPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,land);pass.setBindGroup(2,envBinding);}pass.setVertexBuffer(0,buffer);pass.draw(count);}
+    for(const tile of neighborTerrain.values()){
+      if(!tile.buffer||!tile.count)continue;
+      const land=neighborLandBind(tile);
+      pass.setPipeline(land?landPipeline:pipeline);pass.setBindGroup(0,binding);
+      if(land){pass.setBindGroup(1,land);pass.setBindGroup(2,envBinding);}
+      pass.setVertexBuffer(0,tile.buffer);pass.draw(tile.count);
+    }
     if(batches.length)drawBatches(pass,batches);
     if(waterBuffer&&waterCount&&document.querySelector('#water-visible').checked){pass.setPipeline(waterPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,envBinding);pass.setBindGroup(2,environmentBind("water",normalView));pass.setVertexBuffer(0,waterBuffer);pass.draw(waterCount);}pass.end();
     const translucent=batches.filter(b=>b.buffer&&(b.hasAlpha||textureHasBlend(b.alphaMode)&&textures.get(b.textureId)?.alpha));
@@ -382,9 +413,10 @@ async function start() {
   reset.disabled=false;
   showFixture();
   invalidate();
-  activateLive(core,{viewState,uploadScene,uploadObjects,setWater,setEnvironment,setTexture,setTextureDemand,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
+  activateLive(core,{viewState,uploadScene,uploadObjects,uploadNeighborTerrain,removeNeighborTerrain,setWater,setEnvironment,setTexture,setTextureDemand,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
 }
 start().catch(error=>{alive=false;status.textContent=error.message;console.error(error);});
+
 
 
 
