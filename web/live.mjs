@@ -126,20 +126,23 @@ export async function activateLive(core, callbacks) {
         else if(event.type==='region'){
           region=event.name||'OpenSimulator region';
           connection.textContent='Simulator connected';document.querySelector('.mode').textContent=region;callbacks.workspace.connection(true,region,name);loginLayer.hidden=true;callbacks.setWater(active.width,active.height,event.water);terrainInfo=event.terrain;callbacks.setTerrainTextures(terrainInfo,active.width,active.height);if(loader?.ready)for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);chatInput.disabled=false;chatSend.disabled=false;chatState.textContent='Nearby chat · channel 0';
-        } else if(event.type==='caps'){capsState=event.ready?'CAPS ready: '+(event.names.join(', ')||'no asset services advertised'):event.message;document.querySelector('#asset-status').textContent=capsState;if(!event.ready)document.querySelector('#object-summary').textContent='CAPS unavailable — see World info';if(event.ready&&loader){loader.ready=true;for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);objectDirty=true;}}
+        } else if(event.type==='region-water'){callbacks.setWater(active.width,active.height,event.water);}
+        else if(event.type==='caps'){capsState=event.ready?'CAPS ready: '+(event.names.join(', ')||'no asset services advertised'):event.message;document.querySelector('#asset-status').textContent=capsState;if(!event.ready)document.querySelector('#object-summary').textContent='CAPS unavailable — see World info';if(event.ready&&loader){loader.ready=true;for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);objectDirty=true;}}
         else if(event.type==='environment'){regionEnvironment=event.settings;regionEnvironmentStart=performance.now();callbacks.setEnvironment(event.settings);requestEnvironmentAssets();objectDirty=true;}
         else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}
         else if(event.type==='objects'||event.type==='neighbor-objects'){objectEvents.push(event);}
         else if(event.type==='neighbor-region'){
-          const meta={...event,generation:++neighborGeneration};neighborMeta.set(event.regionKey,meta);
+          const meta={...event,generation:++neighborGeneration};neighborMeta.set(event.regionKey,meta);callbacks.setNeighborWater?.(event.regionKey,meta);
           objectEvents.push(event);terrainEvents.push(meta);objectDirty=true;
+        }else if(event.type==='neighbor-water'){
+          const meta=neighborMeta.get(event.regionKey);if(meta){meta.water=event.water;callbacks.setNeighborWater?.(event.regionKey,meta);}
         }else if(event.type==='neighbor-terrain'){
           const meta=neighborMeta.get(event.regionKey);if(meta)terrainEvents.push({...event,generation:meta.generation});
         }else if(event.type==='neighbor-remove'){
           const meta=neighborMeta.get(event.regionKey);
           if(meta){terrainEvents.push({...event,generation:meta.generation});neighborMeta.delete(event.regionKey);}
-          objectEvents.push(event);callbacks.removeNeighborTerrain?.(event.regionKey);objectDirty=true;
+          objectEvents.push(event);callbacks.removeNeighborTerrain?.(event.regionKey);callbacks.removeNeighborWater?.(event.regionKey);objectDirty=true;
         }
         else if(event.type==='terrain'){
           const bytes=Uint8Array.from(atob(event.data),c=>c.charCodeAt(0));
