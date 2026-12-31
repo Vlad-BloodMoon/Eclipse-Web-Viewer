@@ -59,6 +59,7 @@ assert.deepEqual(world.items.find(o=>o.id===1).pos,[10,20,25]);
 assert.deepEqual(world.items.find(o=>o.id===key+':1').pos,[522,20,25]);
 assert.deepEqual(world.items.find(o=>o.id===key+':2').pos,[524,20,25]);
 assert(world.result.batches.some(b=>Array.from(b.vertices).some((n,i)=>i%b.stride===0&&n>250)));
+assert(multi.combined().items.get(key+':1').regionKey===key);
 multi.packets([{type:'neighbor-objects',regionKey:key,messageId:16,data:cat(u8(1),u32(1)).toString('base64')}]);
 assert.equal(multi.build(options).result.rendered,1);
 multi.packets([{type:'neighbor-remove',regionKey:key}]);
