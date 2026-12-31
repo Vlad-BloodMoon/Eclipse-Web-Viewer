@@ -31,7 +31,7 @@ GPUQueue.prototype.submit=function(...args){if(denseDraw.drawCalls){denseDraw.ma
 <script type="module">
 const el=id=>document.getElementById(id);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function waitFor(test,description,ms=65000){
+async function waitFor(test,description,ms=100000){
  const deadline=performance.now()+ms;while(performance.now()<deadline){
   if(test())return;
   const message=el('status')?.textContent??'',live=el('live-status')?.textContent??'';
@@ -50,10 +50,14 @@ async function run(){
  el('login-form').requestSubmit();
  await waitFor(()=>/\b[1-9]\d*\/\d+ loaded mesh instances/.test(el('objects').textContent)&&/\b[1-9]\d* resident/.test(el('texture-status').textContent)&&startupGPU.frames>framesBefore,'First scene');
  const firstMs=Math.round(performance.now()-t);
- await waitFor(()=>el('objects').textContent.includes('800/800 loaded mesh instances')&&el('objects').textContent.includes('409600 object triangles')&&/^800 resident · 0\/800 required texture IDs missing/.test(el('texture-status').textContent)&&/ · 0 pending \(/.test(el('asset-status').textContent),'Full scene');
- await waitFor(()=>denseDraw.max>=409600*3,'Full geometry submitted');
+ const fullMesh=before.objects+'/';const meshStatus=()=>el('objects').textContent.includes(fullMesh+before.objects+' loaded mesh instances');
+ const textureStatus=()=>el('texture-status').textContent.startsWith(before.textures+' resident · 0/'+before.textures+' required texture IDs missing');
+ const drained=()=>/ · 0 pending \(/.test(el('asset-status').textContent);
+ const meshTriangles=before.objects*512;
+ await waitFor(()=>meshStatus()&&textureStatus()&&drained()&&(before.sculpts?el('asset-status').textContent.includes(before.sculpts+' sculpt maps'):el('objects').textContent.includes(meshTriangles+' object triangles')),'Full scene');
+ await waitFor(()=>denseDraw.max>=meshTriangles*3,'Full geometry submitted');
  await startupGPU.device.queue.onSubmittedWorkDone();
- await waitFor(()=>/^800 resident · 0\/800 required texture IDs missing/.test(el('texture-status').textContent)&&/ · 0 pending \(/.test(el('asset-status').textContent),'Stable full scene');
+ await waitFor(()=>textureStatus()&&drained(),'Stable full scene');
  const completeMs=Math.round(performance.now()-t),after=await stats();
  const {device,texture,size:[w,h]}=startupGPU;
  const read=device.createBuffer({size:512,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ}),enc=device.createCommandEncoder();
@@ -61,18 +65,19 @@ async function run(){
  enc.copyTextureToBuffer({texture,origin:[Math.floor(w/2),Math.floor(h*.65),0]},{buffer:read,offset:256,bytesPerRow:256},[1,1]);
  device.queue.submit([enc.finish()]);await read.mapAsync(GPUMapMode.READ);const b=new Uint8Array(read.getMappedRange()),a=[...b.slice(0,4)],c=[...b.slice(256,260)];read.unmap();read.destroy();
  if(a[3]!==255||c[3]!==255||a.slice(0,3).every((v,i)=>v===c[i]))throw Error('Missing real rendered pixels '+JSON.stringify([a,c]));
- return {firstMs,completeMs,requests:after.calls-before.calls,MiB:Math.round((after.bytes-before.bytes)/1048576*10)/10,frames:startupGPU.frames-framesBefore,maxVerticesPerSubmit:denseDraw.max,diagnostics:el('asset-status').textContent.slice(0,700)};
+ return {firstMs,completeMs,requests:after.calls-before.calls,MiB:Math.round((after.bytes-before.bytes)/1048576*10)/10,frames:startupGPU.frames-framesBefore,maxVerticesPerSubmit:denseDraw.max,peakHTTP:after.peak,first100mesh:after.first100mesh,diagnostics:el('asset-status').textContent.slice(0,700)};
 }
 let result;
 try{
  const cold=await run();
- if(cold.requests!==1600)throw Error('Cold missing/duplicate requests '+JSON.stringify(cold));
+ const fixture=await stats();
+ if(cold.requests!==fixture.meshes+fixture.textures+fixture.sculpts)throw Error('Cold missing/duplicate requests '+JSON.stringify(cold));
  // Normal disconnect closes the loader and flushes persistent cache.
  el('logout').click();await waitFor(()=>!el('login-layer').hidden&&!el('login').disabled,'Logout');
  await sleep(1200);
  const warm=await run();
  if(warm.requests!==0)throw Error('Warm scene re-requested assets: '+JSON.stringify(warm));
- result={ok:true,message:'Dense actual viewer with mock gateway, real GPU submits/readback, 800 mesh instances / 409600 triangles / 1600 distinct assets: '+JSON.stringify({cold,warm})};
+ result={ok:true,message:'Dense actual viewer with mock gateway, real GPU submits/readback, mesh-heavy region and distinct assets: '+JSON.stringify({cold,warm})};
 }catch(e){result={ok:false,message:String(e.stack??e)};}
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>

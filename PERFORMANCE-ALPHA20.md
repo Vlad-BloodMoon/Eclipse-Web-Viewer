@@ -23,3 +23,11 @@ completion 2774 ms vs 3945 ms; ten slots 1472 ms, all requests 2312 ms vs
 tests and 39 gateway tests pass. No automatic release assembled for this branch.
 Outstanding: real HTTP/browser benchmark with heterogeneous large asset sizes,
 verify visuals with actual grid assets, remaining EEP/PBR/sculpt/avatar issues.
+
+Second test gate: 846 mesh instances with 574 mesh UUIDs, 116 sculpt maps,
+846 texture UUIDs, real compressed mesh/JP2 files with varied image sizes;
+199.16 MiB cold payload. A loopback server adds 50 ms before response headers
+and 72 ms between body chunks. Assert all required assets, complete geometry,
+real GPU output, cold exact transfer count and zero transfers on warm reload.
+LLUDP packet demand counts verified locally. Browser gate is delegated to CI:
+Chromium launcher on this workspace lacks the executable.
