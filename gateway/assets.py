@@ -68,40 +68,76 @@ def read_limited(response,limit,deadline_at=None,sock=None):
         if len(out)>limit: raise AssetError('Asset exceeds size limit.')
         if length is not None and len(out)==length:return bytes(out)
 
-def bounded_asset_get(config,target,deadline=12,limit=MAX_ASSET,body=None):
-    """No redirects, no proxy, and an actual deadline even for slow headers
-    or a response that trickles bytes without ever hitting a socket timeout.
-    """
+class AssetConnectionPool:
+    """Session-local idle CAPS connections; no credentials or cross-session reuse."""
+    def __init__(self,max_idle=RAW_CONCURRENT_ASSETS,ttl=10):
+        self.max_idle=max_idle;self.ttl=ttl;self.lock=threading.Lock();self.idle=[];self.closed=False
+        self.opened=0;self.reused=0
+    def take(self,key):
+        with self.lock:
+            now=time.monotonic();keep=[];found=None
+            for origin_key,conn,stamp in self.idle:
+                if now-stamp>self.ttl or not conn.sock:conn.close()
+                elif origin_key==key and found is None:found=conn;self.reused+=1
+                else:keep.append((origin_key,conn,stamp))
+            self.idle=keep
+            if found is None:self.opened+=1
+            return found
+    def put(self,key,conn):
+        with self.lock:
+            if self.closed or not conn.sock or len(self.idle)>=self.max_idle:conn.close()
+            else:self.idle.append((key,conn,time.monotonic()))
+    def close(self):
+        with self.lock:
+            self.closed=True
+            for _,conn,_ in self.idle:conn.close()
+            self.idle.clear()
+
+def bounded_asset_get(config,target,deadline=12,limit=MAX_ASSET,body=None,pool=None):
+    """No redirects or proxies; trusted origin and bounded response on every
+    request. Reuse an idle connection only after a fully consumed response.
+    Retry one stale keep-alive GET within the original time budget."""
     u=urllib.parse.urlsplit(checked_url(config,target))
-    proto,host,port=origin(target)
-    conn=(http.client.HTTPSConnection if proto=='https' else http.client.HTTPConnection)(host,port,timeout=7)
-    timer=None;expired=threading.Event()
-    try:
-        conn.connect()
-        sock=conn.sock
-        end=time.monotonic()+deadline
-        sock.settimeout(min(7,deadline))
-        def expire():
-            expired.set()
-            try: sock.shutdown(socket.SHUT_RDWR)
-            except OSError: pass
-        timer=threading.Timer(deadline,expire);timer.daemon=True;timer.start()
-        path=urllib.parse.urlunsplit(('', '',u.path or '/',u.query,''))
-        headers={'Accept-Encoding':'identity','Connection':'close'}
-        if body is not None: headers['Content-Type']='application/llsd+xml'
-        conn.request('POST' if body is not None else 'GET',path,body=body,headers=headers)
-        with conn.getresponse() as response:
-            if response.status not in (200,206):
-                raise urllib.error.HTTPError(target,response.status,'Asset HTTP status',None,None)
-            data=read_limited(response,limit,deadline_at=end,sock=sock)
-        if expired.is_set(): raise AssetTimeout('Asset deadline exceeded.')
-        return data
-    except (AssetError,TimeoutError,ConnectionError,http.client.HTTPException) as exc:
-        if expired.is_set() or isinstance(exc,TimeoutError): raise AssetTimeout('Asset deadline exceeded.') from None
-        raise
-    finally:
-        if timer: timer.cancel()
-        conn.close()
+    key=origin(target);proto,host,port=key;end=time.monotonic()+deadline
+    for attempt in range(2):
+        remaining=end-time.monotonic()
+        if remaining<=0:raise AssetTimeout('Asset deadline exceeded.')
+        conn=pool.take(key) if pool else None
+        reused=conn is not None
+        if not reused:conn=(http.client.HTTPSConnection if proto=='https' else http.client.HTTPConnection)(host,port,timeout=min(7,remaining))
+        timer=None;expired=threading.Event();reusable=False;retry=False
+        try:
+            if conn.sock is None:conn.connect()
+            sock=conn.sock;remaining=end-time.monotonic()
+            if remaining<=0:raise AssetTimeout('Asset deadline exceeded.')
+            sock.settimeout(min(7,remaining))
+            def expire():
+                expired.set()
+                try:sock.shutdown(socket.SHUT_RDWR)
+                except OSError:pass
+            timer=threading.Timer(remaining,expire);timer.daemon=True;timer.start()
+            path=urllib.parse.urlunsplit(('', '',u.path or '/',u.query,''))
+            headers={'Accept-Encoding':'identity','Connection':'keep-alive' if pool else 'close'}
+            if body is not None:headers['Content-Type']='application/llsd+xml'
+            conn.request('POST' if body is not None else 'GET',path,body=body,headers=headers)
+            with conn.getresponse() as response:
+                if response.status not in (200,206):raise urllib.error.HTTPError(target,response.status,'Asset HTTP status',None,None)
+                data=read_limited(response,limit,deadline_at=end,sock=sock)
+                reusable=bool(pool and not response.will_close and response.isclosed() and conn.sock)
+            if expired.is_set():raise AssetTimeout('Asset deadline exceeded.')
+            return data
+        except (AssetError,TimeoutError,ConnectionError,http.client.HTTPException) as exc:
+            if expired.is_set() or isinstance(exc,TimeoutError):raise AssetTimeout('Asset deadline exceeded.') from None
+            if reused and not attempt and body is None and isinstance(exc,(ConnectionError,http.client.RemoteDisconnected)):
+                retry=True
+            else:raise
+        finally:
+            # Join before handing the socket to another request: a pending
+            # deadline callback must never shut down a subsequent transfer.
+            if timer:timer.cancel();timer.join()
+            if reusable and not expired.is_set() and not retry:pool.put(key,conn)
+            else:conn.close()
+    raise AssetError('Asset transfer failed.')
 
 def material_request(ident):
     # Read-only RenderMaterials POST: binary LLSD array of binary UUIDs,
@@ -230,13 +266,16 @@ class DiskCache:
 class Assets:
     def __init__(self,config,seed,agent=None):
         self.config=config; self.seed=seed; self.caps={}; self.region_caps={}; self.ready=False; self.lock=threading.Lock()
+        self.connections=AssetConnectionPool() if getattr(config,"raw_textures",False) else None
         self.slots=threading.BoundedSemaphore(RAW_CONCURRENT_ASSETS if getattr(config,"raw_textures",False) else CONCURRENT_ASSETS); self.cache=collections.OrderedDict(); self.bytes=0
         self.disk=DiskCache(config.asset_cache,config.login_uri+"|"+str(agent)) if agent and getattr(config,"asset_cache",None) else None
         self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0; self.attempts=0; self.fetch_errors=0; self.decode_count=0; self.decoding=0; self.busy=0; self.error_types=collections.Counter();self.fallback_attempts=0;self.fallback_recovered=0
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
+    def close(self):
+        if self.connections:self.connections.close()
     def metrics(self):
         with self.lock:
-            return dict(attempts=self.attempts,errors=self.fetch_errors,downloads=self.downloads,transferMs=round(1000*self.transfer_seconds/max(1,self.downloads)),decodeMs=round(1000*self.decode_seconds/max(1,self.decode_count)),decoding=self.decoding,busy=self.busy,downloadBytes=self.download_bytes,errorTypes=dict(self.error_types),fallbackAttempts=self.fallback_attempts,fallbackRecovered=self.fallback_recovered)
+            return dict(attempts=self.attempts,errors=self.fetch_errors,downloads=self.downloads,transferMs=round(1000*self.transfer_seconds/max(1,self.downloads)),decodeMs=round(1000*self.decode_seconds/max(1,self.decode_count)),decoding=self.decoding,busy=self.busy,downloadBytes=self.download_bytes,errorTypes=dict(self.error_types),fallbackAttempts=self.fallback_attempts,fallbackRecovered=self.fallback_recovered,capsConnectionsOpened=self.connections.opened if self.connections else 0,capsConnectionsReused=self.connections.reused if self.connections else 0)
     def negotiate(self):
         if not self.seed: raise AssetError('Grid returned no seed capability.')
         url=checked_url(self.config,self.seed)
@@ -311,13 +350,13 @@ class Assets:
                 if remaining<=0:raise AssetTimeout('Asset route deadline exceeded.')
                 if kind=='legacy':
                     with self.lock:self.attempts+=1
-                    return material_response(bounded_asset_get(self.config,endpoint,deadline=remaining,limit=MAX_MATERIAL,body=material_request(ident)))
+                    return material_response(bounded_asset_get(self.config,endpoint,deadline=remaining,limit=MAX_MATERIAL,body=material_request(ident),**({"pool":self.connections} if self.connections else {})))
                 url=urllib.parse.urlsplit(endpoint)
                 query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
                 query.append(('material_id' if kind=='pbr' else 'texture_id' if kind in ('texture','sculpt','data') else 'mesh_id',str(ident)))
                 target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
                 with self.lock:self.attempts+=1
-                return bounded_asset_get(self.config,target,deadline=remaining,limit=MAX_MATERIAL if kind=='pbr' else MAX_ASSET)
+                return bounded_asset_get(self.config,target,deadline=remaining,limit=MAX_MATERIAL if kind=='pbr' else MAX_ASSET,**({'pool':self.connections} if self.connections else {}))
             for i,endpoint in enumerate(routes):
                 # Only a missing asset permits another granted route; denials,
                 # timeouts, redirects and invalid responses never fall through.
@@ -355,10 +394,3 @@ class Assets:
         finally:
             if global_slots:global_slots.release()
             self.slots.release()
-
-
-
-
-
-
-

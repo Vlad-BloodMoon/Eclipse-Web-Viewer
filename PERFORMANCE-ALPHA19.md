@@ -30,3 +30,21 @@ distincts, mesurer temps jusqu'au premier rendu exploitable et scène complète,
 temps CPU/UI, FPS, transfert froid/chaud et mémoire sur navigateur réel. Pas
 de promesse de gain BloodMoon avant mesure. EEP fidèle, artefacts Freeland4
 et UI restent des chantiers distincts.
+
+## Stage 2: network and persistent decoded mesh cache
+- Session-scoped HTTP keep-alive for granted CAPS origins, bounded idle pool,
+  strict existing URL validation and response limit/deadline. Stale GET
+  connections may be retried once; no fallback on HTTP denials. Tests verify
+  30 requests over one connection, isolation, server-close and size guard.
+  Reuse depends on simulator HTTP behavior; not a measured BloodMoon gain.
+- Mesh cache record v1 stores decoded local typed arrays within existing
+  persistent cache budget (maximum record 16 MiB); larger records still use
+  raw assets and worker decoding. A corrupt record falls back to original
+  content. Tests assert identical vertices/UV/indices and no raw transfer
+  on a decoded hit.
+- Batch IndexedDB writes (up to 16 records or ~8 MiB per transaction);
+  bounded pending storage with read-through and graceful logout flush.
+  Under extreme write pressure optional cache writes can be skipped, not
+  world geometry or downloads. Browser fixture exercises raw/decoded
+  isolation, batched writes, decoded mesh worker and a 64-distinct-texture
+  cold/warm queue. This is synthetic and not a full scene rendering test.

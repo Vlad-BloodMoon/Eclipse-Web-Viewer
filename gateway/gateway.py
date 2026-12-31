@@ -311,6 +311,7 @@ class Session:
             self.stop.set()
             if self.eq: self.eq.close()
             self.neighbors.close()
+            self.assets.close()
             try: self.send(udp.LOGOUT,self.agent.bytes+self.session.bytes,True)
             except OSError: pass
             self.sock.close()

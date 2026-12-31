@@ -32,6 +32,8 @@ jobs:
           node --check web/workspace.mjs
           node --check web/mesh-worker.mjs
           node --check web/mesh-client.mjs
+          node --check web/mesh-cache.mjs
+          node --check web/asset-cache.mjs
           node scripts/test-objects.mjs
           node scripts/test-assets.mjs
           node scripts/test-math.mjs

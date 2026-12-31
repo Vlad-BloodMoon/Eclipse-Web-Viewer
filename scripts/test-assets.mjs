@@ -339,3 +339,14 @@ console.log('Alpha 18: budget failures do not churn decoded assets; minimum real
  }finally{await w.terminate();}
  console.log('Mesh worker: real decoded vertex arrays identical using transferred buffer');
 }
+{
+ const {packMesh,unpackMesh}=await import('../web/mesh-cache.mjs');
+ const record=packMesh(decoded);assert(record instanceof ArrayBuffer);
+ const restored=unpackMesh(record);assert.deepEqual(restored,decoded);
+ assert.equal(unpackMesh(record.slice(0,-1)),null);
+ const corrupt=record.slice(0);new DataView(corrupt).setUint32(20,0xffffffff,true);assert.equal(unpackMesh(corrupt),null);
+ const loader=new AssetLoader({},()=>{},()=>{},1,true);loader.disk={get:async(kind)=>kind==='decoded-mesh-v1'?record:null,stop(){}};
+ loader.rawAsset=async()=>{throw Error('Warm mesh must not download or inflate raw asset');};
+ await loader.fetch('mesh','a'.repeat(32));assert.equal(loader.decodedMeshHits,1);assert.deepEqual(loader.meshes.get('a'.repeat(32)),decoded);loader.stop();
+ console.log('Decoded mesh persistence: exact geometry, malformed data rejection and warm cache without network');
+}

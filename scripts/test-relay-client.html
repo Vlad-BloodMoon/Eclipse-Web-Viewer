@@ -3,6 +3,8 @@ import {TextureDecoder} from '../dist/texture-client.mjs';
 import {AssetLoader} from '../dist/assets.mjs';
 import {packDecoded,unpackDecoded} from '../dist/decoded-cache.mjs';
 import {LocalAssetCache,clearAssetCache} from '../dist/asset-cache.mjs';
+import {packMesh} from '../dist/mesh-cache.mjs';
+import {MeshDecoder} from '../dist/mesh-client.mjs';
 const bytes=Uint8Array.from(atob('/0//UQAyAAAAAAAgAAAAIAAAAAAAAAAAAAAAIAAAACAAAAAAAAAAAAAEBwEBBwEBBwEBBwEB/1IADAAAAAEABQQEAAH/XAATQEBISFBISFBISFBISFBISFD/ZAAlAAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAA1AAH/k8+0CAmHw+cECB/PtAgEd9+ACAeAgICAgICAgICAgICAgICAgICAgP/Z'),c=>c.charCodeAt(0));
 let result;const decoder=new TextureDecoder(2);
 try{
@@ -24,6 +26,15 @@ try{
  const record=unpackDecoded(await a.get('decoded-data',id));
  if(record.pixels.slice(0,4).join(',')!=='12,101,197,0'||record.sourceWidth!==32||await b.get('decoded-data',id)!==null||await a.get('decoded-texture',id)!==null)throw Error('Decoded cache isolation/format failed');
  if(unpackDecoded(packed.slice(0,-1)))throw Error('Truncated decoded image accepted');
+ const before=a.writeBatches;
+ const writes=Array.from({length:24},(_,i)=>a.put(i%2?'mesh':'decoded-mesh-v1',(i+1).toString(16).padStart(32,'0'),Uint8Array.of(i,7,9).buffer));
+ await Promise.all(writes);
+ if(a.writeBatches-before>=24)throw Error('IndexedDB writes were not batched');
+ for(let i=0;i<24;i++){const value=await a.get(i%2?'mesh':'decoded-mesh-v1',(i+1).toString(16).padStart(32,'0'));if(!value||new Uint8Array(value)[0]!==i)throw Error('Batched write corrupted record');}
+ const mesh={lod:'high_lod',triangles:1,rigged:false,alternatives:[],faces:[{positions:new Float32Array([0,0,0,1,0,0,0,1,0]),normals:null,uv:new Float32Array([0,0,1,0,0,1]),indices:new Uint16Array([0,1,2])}]};
+ const meshRecord=packMesh(mesh),md=new MeshDecoder(1);
+ try{const restored=await md.decode(meshRecord.slice(0),{cached:true});if(restored.mesh.triangles!==1||restored.mesh.faces[0].positions[3]!==1)throw Error('Decoded mesh worker cache mismatch');}finally{md.stop();}
+ await a.put('decoded-mesh-v1',id,meshRecord);
  const originalFetch=globalThis.fetch;let calls=0,uploads=0,cold,warm;
  try{
   globalThis.fetch=async()=>{calls++;return new Response(bytes.slice().buffer);};
@@ -32,14 +43,34 @@ try{
   await cold.fetch('texture',id);
   for(let i=0;i<100&&!await cold.disk.get('decoded-texture',id);i++)await new Promise(r=>setTimeout(r,10));
   if(cold.decoder.completed!==1||calls!==1||!await cold.disk.get('decoded-texture',id))throw Error('Cold decode not persisted');
-  cold.stop();
+  await cold.disk.stop();cold.stop();
   warm=new AssetLoader({},()=>{},upload,6,true,'grid|fixture');
   await warm.fetch('texture',id);
   if(warm.decoder.completed!==0||warm.decodedHits!==1||calls!==1||uploads!==2)throw Error('Warm reconnect re-decoded or downloaded asset');
+  warm.stop();const batchIds=Array.from({length:64},(_,i)=>(i+100).toString(16).padStart(32,'0'));
+  let peak=0,active=0,firstMs=null,batchStart=performance.now(),batchCold,batchWarm;
+  globalThis.fetch=async()=>{calls++;active++;peak=Math.max(peak,active);await new Promise(r=>setTimeout(r,5));active--;return new Response(bytes.slice().buffer);};
+  const runBatch=async(loader)=>{
+   loader.ready=true;loader.beginFrame();for(const id of batchIds)loader.request('texture',id,0);loader.endFrame();
+   const deadline=performance.now()+30000;
+   while(batchIds.some(id=>!loader.textures.has(id))&&performance.now()<deadline)await new Promise(r=>setTimeout(r,10));
+   if(batchIds.some(id=>loader.textures.get(id)!==true)||loader.failures)throw Error('Dense asset queue did not complete');
+   return Math.round(performance.now()-batchStart);
+  };
+  try{
+   batchCold=new AssetLoader({},()=>{},()=>{firstMs??=performance.now()-batchStart;return [];},6,true,'grid|batch',{workers:2});
+   const before=calls,coldMs=await runBatch(batchCold);
+   if(calls-before!==64||peak>6||!firstMs||batchCold.decoder.completed!==64)throw Error('Cold queue concurrency/decoding mismatch');
+   await batchCold.disk.stop();batchCold.stop();
+   batchStart=performance.now();batchWarm=new AssetLoader({},()=>{},()=>[],6,true,'grid|batch',{workers:2});
+   const warmMs=await runBatch(batchWarm);
+   if(calls-before!==64||batchWarm.decodedHits!==64||batchWarm.decoder.completed!==0)throw Error('Warm batch downloaded or decoded');
+   console.log(JSON.stringify({fixture:'64 distinct synthetic textures',firstTextureMs:Math.round(firstMs),coldMs,warmMs,peakNetwork:peak}));
+   window.fixtureBatch={firstTextureMs:Math.round(firstMs),coldMs,warmMs,peakNetwork:peak};
+  }finally{await batchCold?.disk.stop();batchCold?.stop();await batchWarm?.disk.stop();batchWarm?.stop();}
  }finally{globalThis.fetch=originalFetch;cold?.stop();warm?.stop();}
- a.stop();b.stop();await new Promise(r=>setTimeout(r,100));await clearAssetCache();
- result={ok:true,message:'Browser worker OpenJPEG native reduced RGB and JS RGBA including zero alpha; IndexedDB raw/decoded isolation, deletion, cold decode and warm no-download/no-decode reconnect passed'};
+ await a.stop();await b.stop();await clearAssetCache();
+ result={ok:true,message:'Browser worker OpenJPEG native reduced RGB and JS RGBA including zero alpha; IndexedDB raw/decoded isolation, deletion, cold decode and warm no-download/no-decode reconnect passed; 64-texture fixture '+JSON.stringify(window.fixtureBatch)};
 }catch(e){result={ok:false,message:String(e.stack??e)};}finally{decoder.stop();}
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>
-
