@@ -1,5 +1,7 @@
 # Eclipse Web Viewer
 
+> **Reprise active / active development (31 décembre 2026):** lire d'abord [HANDOFF.md sur dev/alpha20-pilot](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha20-pilot/HANDOFF.md), [TODO.md](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha20-pilot/TODO.md) et [AGENTS.md](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha20-pilot/AGENTS.md) de cette branche. Alpha 20 (code livré 1de364b, [CI 52968385898](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52968385898)) est installé sur BloodMoon mais le château reste incomplet : recette NON VALIDÉE. Ce fichier sur main est historique, ne pas reprendre depuis main par défaut. Aucun code ni déploiement n'est modifié par ce pointeur.
+
 A browser-native, open-source 3D viewer for OpenSimulator. The goal is to keep rendering, geometry decoding and asset processing on the user's device, not on grid infrastructure.
 
 **Status: World Alpha 12 — live OpenSimulator prototype via a local gateway.** The client receives real terrain, object updates, static meshes, sculpt maps and textures, supports basic movement and nearby chat, and renders locally using WebGPU. Avatar appearance, complete parametric geometry, materials, EEP, inventory and many other viewer functions are unfinished. The public Pages demo remains offline. Alpha 10 was validated partially on a live region. Alpha 11 cold-cache test confirmed fast nearby loading but substantial missing textures and unsupported shapes. Alpha 12 requires live visual validation.

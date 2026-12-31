@@ -1,5 +1,7 @@
 # AGENTS.md — Eclipse Web Viewer
 
+> **Reprise active / active development (31 décembre 2026):** lire d'abord [HANDOFF.md sur dev/alpha20-pilot](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha20-pilot/HANDOFF.md), [TODO.md](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha20-pilot/TODO.md) et [AGENTS.md](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha20-pilot/AGENTS.md) de cette branche. Alpha 20 (code livré 1de364b, [CI 52968385898](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52968385898)) est installé sur BloodMoon mais le château reste incomplet : recette NON VALIDÉE. Ce fichier sur main est historique, ne pas reprendre depuis main par défaut. Aucun code ni déploiement n'est modifié par ce pointeur.
+
 ## Reprise obligatoire
 Avant toute modification, lire [TODO.md](TODO.md) (objectif, état détaillé, backlog, journal et prochaine action), [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), vérifier le HEAD de `main` et les derniers résultats CI. Le dépôt GitHub public est la source de vérité, pas un ancien dossier local ni un historique de chat.
 
