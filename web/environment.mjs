@@ -193,8 +193,8 @@ struct Camera{viewProjection:mat4x4f};
 @group(1) @binding(0) var<uniform> env:Env;
 @group(2) @binding(0) var smp:sampler;
 @group(2) @binding(1) var normalTex:texture_2d<f32>;
-struct V{@builtin(position) pos:vec4f,@location(0) world:vec3f};
-@vertex fn vs(@location(0) pos:vec3f)->V{var o:V;o.pos=camera.viewProjection*vec4f(pos,1);o.world=pos;return o;}
+struct V{@builtin(position) pos:vec4f,@location(0) world:vec3f,@location(1) @interpolate(flat) horizon:f32};
+@vertex fn vs(@location(0) pos:vec3f,@location(1) horizon:f32)->V{var o:V;o.pos=camera.viewProjection*vec4f(pos,1);o.world=pos;o.horizon=horizon;return o;}
 @fragment fn fs(i:V)->@location(0) vec4f{
  let view=normalize(env.eye.xyz-i.world);let d=distance(env.eye.xyz,i.world);
  let uv=i.world.xz*.08;let t=env.atmosphere.w*.025;
@@ -208,8 +208,14 @@ struct V{@builtin(position) pos:vec4f,@location(0) world:vec3f};
  let sky=skyColor(reflected);
  let glint=pow(max(dot(reflected,env.sun.xyz),0.0),120.0)*env.sun.w*.75;
  let base=mix(env.water.rgb*day,sky,fresnel)+env.sunlight.rgb*glint;
+ // The air haze follows the camera's azimuth, not a fixed east-facing sky.
  let fog=1.0-exp(-d*max(env.water.w,.1)*.00007);
- return vec4f(clamp(mix(base,skyColor(vec3f(1,0,0)),fog),vec3f(0),vec3f(1)),.78+fresnel*.2);
+ let air=skyColor(-view);
+ // Fade the synthetic ocean only, before the edge of its geometry.
+ // The actual region water remains at its simulator-defined level.
+ let fade=1.0-i.horizon*smoothstep(3000.0,6500.0,d);
+ return vec4f(clamp(mix(base,air,fog),vec3f(0),vec3f(1)),(.78+fresnel*.2)*fade);
 }`;
+
 
 
