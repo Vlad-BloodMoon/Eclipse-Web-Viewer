@@ -1,0 +1,77 @@
+<script>
+// Chrome software WebGPU can execute render passes on hosted runners, but its
+// shared-image compositor cannot present a WebGPU canvas. Substitute ONLY
+// the swapchain with a real, readable GPU texture in this test fixture.
+// Production HTML/JS and every renderer pipeline are unchanged.
+const startupGPU={device:null,texture:null,size:null,format:null,frames:0};
+const realContext=HTMLCanvasElement.prototype.getContext;
+HTMLCanvasElement.prototype.getContext=function(kind,...args){
+ if(kind!=='webgpu')return realContext.call(this,kind,...args);
+ const canvas=this;
+ return {
+  configure({device,format}){startupGPU.device=device;startupGPU.format=format;},
+  getCurrentTexture(){
+   const w=canvas.width,h=canvas.height;
+   if(!startupGPU.texture||startupGPU.size[0]!==w||startupGPU.size[1]!==h){
+    startupGPU.texture?.destroy();startupGPU.size=[w,h];
+    startupGPU.texture=startupGPU.device.createTexture({size:[w,h],format:startupGPU.format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+   }
+   startupGPU.frames++;return startupGPU.texture;
+  }
+ };
+};
+</script>
+<script>
+const denseDraw={count:0,max:0,drawCalls:0,frames:0};
+const realDraw=GPURenderPassEncoder.prototype.draw;
+GPURenderPassEncoder.prototype.draw=function(n,...rest){denseDraw.count+=n;denseDraw.drawCalls++;return realDraw.call(this,n,...rest);};
+const realSubmit=GPUQueue.prototype.submit;
+GPUQueue.prototype.submit=function(...args){if(denseDraw.drawCalls){denseDraw.max=Math.max(denseDraw.max,denseDraw.count);denseDraw.frames++;denseDraw.count=0;denseDraw.drawCalls=0;}return realSubmit.apply(this,args);};
+</script>
+<script type="module">
+const el=id=>document.getElementById(id);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function waitFor(test,description,ms=65000){
+ const deadline=performance.now()+ms;while(performance.now()<deadline){
+  if(test())return;
+  const message=el('status')?.textContent??'',live=el('live-status')?.textContent??'';
+  if(/GPU device lost|WebGPU error|Scene worker (failed|error)|Gateway connection ended/.test(message+' '+live))throw Error(message+' '+live);
+  await sleep(30);
+ }
+ throw Error(description+' timed out: '+JSON.stringify({objects:el('objects')?.textContent,assets:el('asset-status')?.textContent,textures:el('texture-status')?.textContent,status:el('status')?.textContent,live:el('live-status')?.textContent,frames:startupGPU.frames,draw:denseDraw}));
+}
+async function stats(){return fetch('./api/fixture-stats').then(r=>r.json());}
+async function run(){
+ await waitFor(()=>el('login-layer')&&!el('login-layer').hidden&&!el('login').disabled,'Login');
+ el('avatar-login').value='Fixture Resident';el('password').value='fixture-only';el('device-cache').checked=true;
+ el('render-scale').value='0.5';el('draw-distance').value='64';el('environment-rate').value='0';
+ el('render-scale').dispatchEvent(new Event('change'));
+ const before=await stats(),t=performance.now();denseDraw.max=0;const framesBefore=startupGPU.frames;
+ el('login-form').requestSubmit();
+ await waitFor(()=>/\b[1-9]\d*\/\d+ loaded mesh instances/.test(el('objects').textContent)&&/\b[1-9]\d* resident/.test(el('texture-status').textContent)&&startupGPU.frames>framesBefore,'First scene');
+ const firstMs=Math.round(performance.now()-t);
+ await waitFor(()=>el('objects').textContent.includes('800/800 loaded mesh instances')&&el('objects').textContent.includes('409600 object triangles')&&el('texture-status').textContent.includes('0/256 required texture IDs missing')&&el('asset-status').textContent.includes('0 pending ('),'Full scene');
+ await waitFor(()=>denseDraw.max>=409600*3,'Full geometry submitted');
+ await startupGPU.device.queue.onSubmittedWorkDone();
+ const completeMs=Math.round(performance.now()-t),after=await stats();
+ const {device,texture,size:[w,h]}=startupGPU;
+ const read=device.createBuffer({size:512,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ}),enc=device.createCommandEncoder();
+ enc.copyTextureToBuffer({texture,origin:[Math.floor(w/2),Math.floor(h*.12),0]},{buffer:read,bytesPerRow:256},[1,1]);
+ enc.copyTextureToBuffer({texture,origin:[Math.floor(w/2),Math.floor(h*.65),0]},{buffer:read,offset:256,bytesPerRow:256},[1,1]);
+ device.queue.submit([enc.finish()]);await read.mapAsync(GPUMapMode.READ);const b=new Uint8Array(read.getMappedRange()),a=[...b.slice(0,4)],c=[...b.slice(256,260)];read.unmap();read.destroy();
+ if(a[3]!==255||c[3]!==255||a.slice(0,3).every((v,i)=>v===c[i]))throw Error('Missing real rendered pixels '+JSON.stringify([a,c]));
+ return {firstMs,completeMs,requests:after.calls-before.calls,MiB:Math.round((after.bytes-before.bytes)/1048576*10)/10,frames:startupGPU.frames-framesBefore,maxVerticesPerSubmit:denseDraw.max,diagnostics:el('asset-status').textContent.slice(0,700)};
+}
+let result;
+try{
+ const cold=await run();
+ if(cold.requests!==384)throw Error('Cold missing/duplicate requests '+JSON.stringify(cold));
+ // Normal disconnect closes the loader and flushes persistent cache.
+ el('logout').click();await waitFor(()=>!el('login-layer').hidden&&!el('login').disabled,'Logout');
+ await sleep(1200);
+ const warm=await run();
+ if(warm.requests!==0)throw Error('Warm scene re-requested assets: '+JSON.stringify(warm));
+ result={ok:true,message:'Dense actual viewer with mock gateway, real GPU submits/readback, 800 mesh instances / 409600 triangles / 384 distinct assets: '+JSON.stringify({cold,warm})};
+}catch(e){result={ok:false,message:String(e.stack??e)};}
+await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
+</script>

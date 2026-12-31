@@ -352,7 +352,7 @@ async function start() {
     }return tile.binding;
   }
   let depth, width=0, height=0;
-  let scheduled=false,lastDraw=0,fps=0;
+  let scheduled=false,frameRequested=false,lastDraw=0,fps=0;
   function viewState(w,h){
     const {yaw,pitch,distance,target}=camera;
     const dx=Math.cos(pitch)*Math.sin(yaw),dy=Math.sin(pitch),dz=Math.cos(pitch)*Math.cos(yaw);
@@ -362,6 +362,8 @@ async function start() {
   function draw() {
     scheduled=false;
     if (!alive) return;
+    if(framePending){frameRequested=true;return;}
+    frameRequested=false;
     const now=performance.now(),delta=now-lastDraw;if(delta>0&&delta<1000)fps=fps?fps*.85+150/delta:1000/delta;else fps=0;lastDraw=now;
     const dpr=Math.min(window.devicePixelRatio || 1,2)*Number(document.querySelector('#render-scale').value);
     const w=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientWidth*dpr)));
@@ -409,9 +411,11 @@ async function start() {
       composite.setPipeline(compositePipeline);composite.setBindGroup(0,compositeBinding);composite.draw(3);composite.end();
     }
     device.queue.submit([encoder.finish()]);
-    if(!framePending){framePending=true;device.queue.onSubmittedWorkDone().then(()=>{framePending=false;},()=>{framePending=false;});}
+    framePending=true;
+    const complete=()=>{framePending=false;if(frameRequested)invalidate();};
+    device.queue.onSubmittedWorkDone().then(complete,complete);
   }
-  function invalidate(){ if (!scheduled && alive) {scheduled=true;requestAnimationFrame(draw);} }
+  function invalidate(){if(!alive)return;frameRequested=true;if(!scheduled&&!framePending){scheduled=true;requestAnimationFrame(draw);}}
   new ResizeObserver(invalidate).observe(canvas);
   let pointer=null;
   canvas.addEventListener('pointerdown', e=>{if(pointer!==null)return;pointer=e.pointerId;canvas.setPointerCapture(pointer);canvas.focus();});

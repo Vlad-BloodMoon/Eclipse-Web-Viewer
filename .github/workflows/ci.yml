@@ -50,6 +50,8 @@ jobs:
         run: python3 scripts/test-webgpu-materials.py --relay-client
       - name: Verify the built viewer starts and renders its first offscreen GPU frame
         run: python3 scripts/test-webgpu-materials.py --startup
+      - name: Load dense world through real browser with mock gateway
+        run: python3 scripts/test-webgpu-materials.py --dense
       - name: Assemble verified BloodMoon pilot candidate
         if: github.ref_name != 'perf/alpha19-pipeline'
         run: |
