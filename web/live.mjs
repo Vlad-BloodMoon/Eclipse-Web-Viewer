@@ -103,8 +103,8 @@ export async function activateLive(core, callbacks) {
       if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}
       callbacks.workspace.updateWorld({items:data.items,width:active.width,height:active.height,pos,agent:active.agent,region});
       loader?.beginFrame();requestEnvironmentAssets();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
-      for(const meta of neighborMeta.values())for(const id of meta.terrain?.textures??[])loader?.request('texture',id,128);
-      for(const {kind,id,priority} of data.requests)loader?.request(kind,id,priority);
+      for(const meta of neighborMeta.values())for(const id of meta.terrain?.textures??[])loader?.request('texture',id,128,meta.regionKey);
+      for(const {kind,id,priority,region} of data.requests)loader?.request(kind,id,priority,region);
       if(loader)loader.setUpgradeCandidates(callbacks.setTextureDemand([...loader.desired.values()].filter(a=>a.kind==='texture'||a.kind==='data')));
       loader?.endFrame();
       const start=performance.now();callbacks.uploadObjects(data.result);uploadMs=Math.round(performance.now()-start);
