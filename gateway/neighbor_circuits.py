@@ -39,6 +39,7 @@ class ChildCircuit:
         self.seen = collections.OrderedDict()
         self.misses = collections.OrderedDict()
         self.handshake = False
+        self.water_level = None
         self.caps = None
         self.future = None
         self.closed = False
@@ -89,15 +90,20 @@ class ChildCircuit:
         elif msg==udp.HANDSHAKE and len(body)>=6:
             end=6+body[5]
             if end+21>len(body):return
+            water=struct.unpack_from('<f',body,end+17)[0]
+            water=water if math.isfinite(water) else None
             if not self.handshake:
                 self.handshake=True
                 name=body[6:end].rstrip(b'\0').decode('utf-8','replace')[:128]
-                water=struct.unpack_from('<f',body,end+17)[0]
+                self.water_level=water
                 self.send(udp.HANDSHAKE_REPLY,self.parent.agent.bytes+self.parent.session.bytes+struct.pack('<I',2),True,True)
                 self.announced_to_client=True
                 self.publish('neighbor-region',name=name,offset=list(self.offset),width=self.region.width,height=self.region.height,
-                             water=water if math.isfinite(water) else None,terrain=udp.region_terrain(body,end))
+                             water=water,terrain=udp.region_terrain(body,end))
                 self.future=self.executor.submit(child_capabilities,self.parent.assets.config,self.announcement.seed)
+            elif self.water_level!=water:
+                self.water_level=water
+                self.publish('neighbor-water',water=water)
         elif not self.handshake:return
         elif msg==udp.LAYER_DATA:
             layer=udp.terrain_body(body)
