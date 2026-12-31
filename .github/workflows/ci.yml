@@ -1,7 +1,7 @@
 name: Web prototype CI
 on:
   push:
-    branches: [main]
+    branches: [main, 'dev/eep-dome-world-next']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -27,6 +27,8 @@ jobs:
         run: |
           node --check web/viewer.mjs
           node --check web/live.mjs
+          node --check web/neighbor-terrain.mjs
+          node --check web/neighbor-terrain-worker.mjs
           node --check web/workspace.mjs
           node scripts/test-objects.mjs
           node scripts/test-assets.mjs
