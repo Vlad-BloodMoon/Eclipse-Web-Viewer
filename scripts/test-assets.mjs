@@ -350,3 +350,27 @@ console.log('Alpha 18: budget failures do not churn decoded assets; minimum real
  await loader.fetch('mesh','a'.repeat(32));assert.equal(loader.decodedMeshHits,1);assert.deepEqual(loader.meshes.get('a'.repeat(32)),decoded);loader.stop();
  console.log('Decoded mesh persistence: exact geometry, malformed data rejection and warm cache without network');
 }
+
+// A nearby building may deliberately omit entire wall faces in its lowest LOD.
+// In complete-scene mode, a small geometry budget must not produce that hole.
+{
+ const walls={...decoded,triangles:2,faces:[decoded.faces[0],decoded.faces[0]],alternatives:[{...decoded,lod:'lowest_lod',faces:[decoded.faces[0],null]}]};
+ const nearby=buildTexturedObjects(store,256,256,{meshes:new Map([['abc',walls]]),position:[100,100,25],limit:1,completeScene:true});
+ assert.equal(nearby.meshCount,1);assert.equal(nearby.triangles,2);
+ assert.equal(nearby.lodReduced,0);assert.equal(nearby.budgetDeferred,0);
+ const distant=buildTexturedObjects(store,256,256,{meshes:new Map([['abc',walls]]),position:[0,0,25],limit:1,completeScene:true});
+ assert.equal(distant.triangles,1);assert.equal(distant.lodReduced,1);
+ console.log('Nearby mesh retains wall faces under a tiny budget; distant genuine LOD preserved');
+}
+{
+ const a=new AssetLoader({},()=>{},()=>{},10,true,null,{workers:4});
+ a.networkResponse=async()=>{throw Object.assign(Error('busy'),{busy:true});};
+ await assert.rejects(a.rawAsset('mesh','1'.repeat(32)));assert.equal(a.concurrency,7);
+ assert.equal(a.networkActive,0);
+ await assert.rejects(a.rawAsset('mesh','2'.repeat(32)));assert.equal(a.concurrency,7);
+ a.networkBackoffUntil=0;
+ a.networkResponse=async()=>new Response(Uint8Array.of(1));
+ for(let i=0;i<24;i++)await a.rawAsset('mesh',i.toString(16).padStart(32,'0'));
+ assert.equal(a.concurrency,8);assert.equal(a.maxConcurrency,10);a.stop();
+ console.log('HTTP concurrency backs off on relay pressure and gradually recovers');
+}

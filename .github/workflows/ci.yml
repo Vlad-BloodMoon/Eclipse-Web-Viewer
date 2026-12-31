@@ -1,7 +1,7 @@
 name: Web prototype CI
 on:
   push:
-    branches: [main, 'dev/eep-dome-world-next', 'perf/alpha19-pipeline', 'dev/alpha19-pilot']
+    branches: [main, 'dev/eep-dome-world-next', 'perf/alpha19-pipeline', 'dev/alpha19-pilot', 'perf/alpha20-mesh-first']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -36,6 +36,7 @@ jobs:
           node --check web/asset-cache.mjs
           node scripts/test-objects.mjs
           node scripts/test-assets.mjs
+          node scripts/bench-mesh-admission.mjs
           node scripts/test-math.mjs
           node scripts/test-environment.mjs
           node scripts/test-world-water.mjs
@@ -53,7 +54,7 @@ jobs:
       - name: Load dense world through real browser with mock gateway
         run: python3 scripts/test-webgpu-materials.py --dense
       - name: Assemble verified BloodMoon pilot candidate
-        if: github.ref_name != 'perf/alpha19-pipeline'
+        if: ${{ !startsWith(github.ref_name, 'perf/') }}
         run: |
           for script in deploy/update-bloodmoon-pilot.sh deploy/rollback-bloodmoon-pilot.sh; do bash -n "$script"; done
           mkdir -p pilot-artifact
@@ -66,7 +67,7 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > pilot-artifact/COMMIT.txt
           (cd pilot-artifact; sha256sum eclipse-alpha19-server.tar.gz > SHA256SUMS)
       - uses: actions/upload-artifact@v4
-        if: github.ref_name != 'perf/alpha19-pipeline'
+        if: ${{ !startsWith(github.ref_name, 'perf/') }}
         with:
           name: eclipse-alpha19-bloodmoon-pilot
           path: pilot-artifact/
@@ -83,3 +84,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Render object material alpha fixtures in Chrome (software WebGPU)
         run: python3 scripts/test-webgpu-materials.py
+
+
+
+
+

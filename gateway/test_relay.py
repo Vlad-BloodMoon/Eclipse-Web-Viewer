@@ -37,7 +37,7 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(call('/api/config',**{'Origin':'https://bad.example'})[0],403)
                 self.assertEqual(call('/api/config',**{'Host':'bad.example'})[0],403)
                 self.assertEqual(call('/api/config',**{'Sec-Fetch-Site':'cross-site'})[0],403)
-                status,body=call('/api/config');self.assertEqual(status,200);self.assertEqual(json.loads(body)['assetConcurrency'],6);self.assertEqual(call('/')[0],404)
+                status,body=call('/api/config');self.assertEqual(status,200);self.assertEqual(json.loads(body)['assetConcurrency'],10);self.assertEqual(call('/')[0],404)
                 self.assertEqual(call('/api/events')[0],401)
                 with patch('gateway.authenticate',side_effect=lambda c,d:d['first']),patch('gateway.Session',DummySession):
                     c,a=login('Alice');self.assertEqual(c,200);a=json.loads(a)['key']
@@ -68,11 +68,11 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(a.get('sculpt',ident.hex),data)
             self.assertEqual(a.get('data',ident.hex),data)
             self.assertFalse(a.cache);self.assertEqual(a.metrics()['decodeMs'],0)
-            for _ in range(6):self.assertTrue(a.slots.acquire(blocking=False))
+            for _ in range(assets.RAW_CONCURRENT_ASSETS):self.assertTrue(a.slots.acquire(blocking=False))
             try:
                 with self.assertRaises(assets.AssetBusy):a.get('texture',ident.hex)
             finally:
-                for _ in range(6):a.slots.release()
+                for _ in range(assets.RAW_CONCURRENT_ASSETS):a.slots.release()
             for _ in range(cfg.max_asset_transfers):self.assertTrue(cfg.asset_slots.acquire(blocking=False))
             try:
                 with self.assertRaises(assets.AssetBusy):a.get('texture',ident.hex)

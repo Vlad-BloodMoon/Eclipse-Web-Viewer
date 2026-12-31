@@ -233,14 +233,15 @@ export function collectAssetDemand(store,opts={}){
   const loaded=opts.meshes?.get(o.meshId),faceIndices=loaded?new Set([loaded,...(loaded.alternatives??[])].flatMap(level=>level.faces.flatMap((f,i)=>f?[i]:[]))):null;
   // Before geometry exists, the actual texture entry is the best available
   // hint. Restrict decoded mesh demands to faces that exist in real LODs.
+  const surfacePriority=priority+((o.meshId&&!loaded||o.sculptId&&!opts.sculpts?.get(o.sculptId))?80:0);
   const indices=faceIndices??(o.sculptId?[0]:(o.faces??[]).map((_,i)=>i));
   for(const i of indices){
    const f=o.faces?.[i],pbrId=o.renderMaterials?.[i],legacyId=f?.materialId;
    if(pbrId)add('pbr',pbrId,priority-3);else if(legacyId)add('legacy',legacyId,priority-3);
    const pm=pbrId?opts.pbr?.get(pbrId):null,lm=!pbrId&&legacyId?opts.legacy?.get(legacyId):null;
-   if(pm){if(pm.mode!=='BLEND'||pm.baseColor[3]>=.02)add('texture',pm.base?.id,priority);}
-   else if(f?.color?.[3]>=.02)add('texture',f.id,priority);
-   if(pm||lm)for(const {key,map} of mapSlots(pm??lm))if(key)add(key.startsWith('data:')?'data':'texture',map.id,priority+4);
+   if(pm){if(pm.mode!=='BLEND'||pm.baseColor[3]>=.02)add('texture',pm.base?.id,surfacePriority);}
+   else if(f?.color?.[3]>=.02)add('texture',f.id,surfacePriority);
+   if(pm||lm)for(const {key,map} of mapSlots(pm??lm))if(key)add(key.startsWith('data:')?'data':'texture',map.id,surfacePriority+4);
   }
   for(const id of Object.values(o.renderMaterials??{}))add('pbr',id,priority-3);
  }
@@ -276,6 +277,15 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
        ??preferredLevels.find(level=>level.triangles<=available)
        ??levels.find(level=>level.triangles<=available);
     if(!chosen&&completeScene)chosen=levels.reduce((a,b)=>a.triangles<=b.triangles?a:b);
+    if(completeScene&&angular>.13&&chosen&&chosen!==loaded){
+      // Low LODs may explicitly omit whole material faces. For large nearby
+      // objects retain the cheapest level that has all visible high-LOD faces.
+      const essential=loaded.faces.flatMap((f,i)=>f?.indices.length&&(o.faces?.[i]?.color?.[3]??1)>=.02?[i]:[]);
+      if(essential.some(i=>!chosen.faces[i]?.indices.length)){
+        const valid=levels.filter(level=>essential.every(i=>level.faces[i]?.indices.length));
+        if(valid.length)chosen=valid.reduce((a,b)=>a.triangles<=b.triangles?a:b);
+      }
+    }
     if(!chosen){budgetDeferred++;skipped++;continue;}
     if(chosen!==loaded)lodReduced++;
     loaded=chosen;
@@ -305,10 +315,10 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     if(primCore)loaded=primCore.sculpt(o.sculptId,image,o.sculptType,detail>=32?3:detail>=16?2:detail>=8?1:0);
     else{if(!sculptGeometry.has(key)){try{if(sculptGeometry.size>=1024)sculptGeometry.delete(sculptGeometry.keys().next().value);sculptGeometry.set(key,sculptMesh(image,o.sculptType,detail));}catch{sculptGeometry.set(key,null);}}loaded=sculptGeometry.get(key);}
    }
-   for(const id of new Set((o.faces??[]).slice(0,1).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')requestHere('texture',id,priority+2);
+   for(const id of new Set((o.faces??[]).slice(0,1).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')requestHere('texture',id,priority+(image?2:80));
   }
   if(o.meshId)requestHere('mesh',o.meshId,priority-5);
-  if(o.meshId&&!meshes.has(o.meshId)){for(const id of new Set((o.faces??[]).slice(0,8).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')requestHere('texture',id,priority+2);}
+  if(o.meshId&&!meshes.has(o.meshId)){for(const id of new Set((o.faces??[]).slice(0,8).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')requestHere('texture',id,priority+80);}
   let geom=av?ball:primitive,proxy=false;
   if(!loaded&&!geom){if(o.meshId){if(meshes.has(o.meshId))meshUnavailable++;else meshWaiting++;}else if(o.sculpt)sculptBounds++;else {shapeBounds++;const k=shapeFamily(o.form);unsupportedShapes[k]=(unsupportedShapes[k]??0)+1;}if(!bounds){skipped++;continue;}if(o.faces?.length&&o.faces.every(f=>f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')){skipped++;continue;}geom=box;proxy=true;}
   const pieces=[];
@@ -405,3 +415,11 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  if(vertexCache)vertexCache.removeInactive(activeCacheKeys);
  return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:a.finish(),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,softOverrun,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }
+
+
+
+
+
+
+
+
