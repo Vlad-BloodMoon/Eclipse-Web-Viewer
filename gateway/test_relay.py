@@ -9,7 +9,7 @@ class DummySession:
         self.key=uuid.uuid4().hex+uuid.uuid4().hex[:11];self.agent=uuid.uuid4()
         self.width=self.height=256;self.closed=False;self.stop=threading.Event()
         self.poll_slot=threading.Lock()
-        self.assets=types.SimpleNamespace(disk_hits=0,metrics=lambda:{},config=types.SimpleNamespace(raw_textures=True),get=lambda k,i:info.encode())
+        self.assets=types.SimpleNamespace(disk_hits=0,metrics=lambda:{},config=types.SimpleNamespace(raw_textures=True),get=lambda k,i,region=None:info.encode())
         self.info=info
     def start(self):pass
     def poll(self,wait=0):return {'events':[{'type':'mock','name':self.info}],'closed':self.closed}
@@ -84,4 +84,5 @@ class RelayTests(unittest.TestCase):
             key=(str(i),'test');self.assertEqual(a.admit('192.0.2.1',key),200);a.release(key)
         self.assertEqual(a.admit('192.0.2.1',('new','test')),429)
         t[0]=61;self.assertEqual(a.admit('192.0.2.1',('new','test')),200)
+
 
