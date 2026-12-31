@@ -63,3 +63,9 @@ with all objects and textures resident. First scene observation 1770 ms cold,
 more pressure on the real pipeline. Adaptive scene-build interval replaces
 fixed 750 ms during loading; GPU frame submission respects previous-frame
 completion, avoiding an unbounded render queue.
+
+Stress 1600 assets (800 textures 512x512 + 800 meshes), 109.2 MiB froid,
+CI 52947360137: 1107 ms première scène partielle, 15128 ms complète,
+549 ms première scène partielle chaude, 3478 ms complète chaude, aucune
+requête asset chaude. 0 mesh/texture manquant et 0 erreur. Test synthétique
+dans vrai Chromium, GPU logiciel, API relais de test; pas une mesure BloodMoon.

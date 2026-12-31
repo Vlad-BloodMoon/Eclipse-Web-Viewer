@@ -1,7 +1,7 @@
 name: Web prototype CI
 on:
   push:
-    branches: [main, 'dev/eep-dome-world-next', 'perf/alpha19-pipeline']
+    branches: [main, 'dev/eep-dome-world-next', 'perf/alpha19-pipeline', 'dev/alpha19-pilot']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -57,18 +57,18 @@ jobs:
         run: |
           for script in deploy/update-bloodmoon-pilot.sh deploy/rollback-bloodmoon-pilot.sh; do bash -n "$script"; done
           mkdir -p pilot-artifact
-          tar -czf pilot-artifact/eclipse-alpha18-server.tar.gz dist gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py gateway/neighbor_circuits.py deploy
-          tar -tzf pilot-artifact/eclipse-alpha18-server.tar.gz > /tmp/eclipse-pilot-files.txt
+          tar -czf pilot-artifact/eclipse-alpha19-server.tar.gz dist gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py gateway/neighbor_circuits.py deploy
+          tar -tzf pilot-artifact/eclipse-alpha19-server.tar.gz > /tmp/eclipse-pilot-files.txt
           for path in dist/index.html dist/eclipse_core.wasm dist/world-water.mjs dist/neighbor-terrain-worker.mjs dist/grid-welcome.mjs gateway/neighbor_circuits.py deploy/update-bloodmoon-pilot.sh deploy/rollback-bloodmoon-pilot.sh; do
             grep -Fxq "$path" /tmp/eclipse-pilot-files.txt
           done
-          cp deploy/ALPHA18-TEST.md pilot-artifact/
+          cp deploy/ALPHA19-TEST.md pilot-artifact/
           printf '%s\n' "$GITHUB_SHA" > pilot-artifact/COMMIT.txt
-          (cd pilot-artifact; sha256sum eclipse-alpha18-server.tar.gz > SHA256SUMS)
+          (cd pilot-artifact; sha256sum eclipse-alpha19-server.tar.gz > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: github.ref_name != 'perf/alpha19-pipeline'
         with:
-          name: eclipse-alpha18-bloodmoon-pilot
+          name: eclipse-alpha19-bloodmoon-pilot
           path: pilot-artifact/
           retention-days: 7
       - uses: actions/upload-artifact@v4
