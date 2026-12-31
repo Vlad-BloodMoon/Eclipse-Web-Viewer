@@ -142,7 +142,7 @@ class Tests(unittest.TestCase):
     def test_real_http_xmlrpc_udp_and_logout(self):
         agent,session=uuid.uuid4(),uuid.uuid4()
         sim=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);sim.bind(('127.0.0.1',0));sim.settimeout(.2)
-        simport=sim.getsockname()[1];neighbor=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);neighbor.bind(('127.0.0.1',0));neighbor.settimeout(.2);neighbor_port=neighbor.getsockname()[1];child_seen=set();child_seeded=threading.Event();seeded=threading.Event(); asset_id=uuid.uuid4(); seen=set();control_updates=[];stop=threading.Event();errors=[]
+        simport=sim.getsockname()[1];neighbor=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);neighbor.bind(('127.0.0.1',0));neighbor.settimeout(.2);neighbor_port=neighbor.getsockname()[1];child_seen=set();child_seeded=threading.Event();seeded=threading.Event(); asset_id=uuid.uuid4(); child_asset=uuid.uuid4(); denied_asset=uuid.uuid4(); route_hits=[]; seen=set();control_updates=[];stop=threading.Event();errors=[]
         # Separate HTTP server models OpenSimulator CAPS; scene updates
         # are withheld until the seed request arrives, as in recent OpenSim.
         image=io.BytesIO(); Image.new('RGB',(16,16),(220,190,130)).save(image,format='JPEG2000')
@@ -165,7 +165,8 @@ class Tests(unittest.TestCase):
                     return
                 if self.path=='/child-secret':
                     child_seeded.set()
-                    self.output(b'<llsd><map/></llsd>','application/llsd+xml')
+                    base='http://127.0.0.1:'+str(self.server.server_port)
+                    self.output(('<llsd><map><key>GetMesh2</key><uri>'+base+'/child-mesh</uri></map></llsd>').encode(),'application/llsd+xml')
                     return
                 if self.path!='/seed' or b'GetTexture' not in raw or b'GetMesh2' not in raw or b'EventQueueGet' not in raw:
                     self.send_error(400);return
@@ -175,7 +176,10 @@ class Tests(unittest.TestCase):
             def do_GET(self):
                 u=urllib.parse.urlsplit(self.path)
                 q=urllib.parse.parse_qs(u.query)
-                if u.path=='/texture' and q.get('texture_id')==[str(asset_id)]: self.output(texture)
+                route_hits.append((u.path,q))
+                if u.path=='/child-mesh' and q.get('mesh_id')==[str(child_asset)]:self.output(b'child mesh fixture')
+                elif u.path=='/child-mesh' and q.get('mesh_id')==[str(denied_asset)]:self.send_error(403)
+                elif u.path=='/texture' and q.get('texture_id')==[str(asset_id)]: self.output(texture)
                 elif u.path=='/mesh' and q.get('mesh_id')==[str(asset_id)]: self.output(b'mesh fixture')
                 else:self.send_error(404)
         caps=http.server.ThreadingHTTPServer(('127.0.0.1',0),CapsHandler)
@@ -322,6 +326,18 @@ class Tests(unittest.TestCase):
                 self.assertEqual(metadata['water'],22.)
                 self.assertEqual(next(e for e in neighbor_events if e['type']=='neighbor-water')['water'],31.)
                 self.assertEqual(metadata['regionKey'],'0000040000000800')
+                hint='?region='+metadata['regionKey']
+                def routed(ident,suffix=hint):
+                    c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
+                    c.request('GET','/api/asset/mesh/'+ident.hex+suffix,headers={'Authorization':'Bearer '+token})
+                    r=c.getresponse();data=r.read();c.close();return r.status,data
+                self.assertEqual(routed(child_asset),(200,b'child mesh fixture'))
+                self.assertEqual(routed(denied_asset)[0],502)
+                self.assertFalse(any(path=='/mesh' and q.get('mesh_id')==[str(denied_asset)] for path,q in route_hits))
+                self.assertEqual(routed(asset_id),(200,b'mesh fixture'))
+                self.assertTrue(any(path=='/child-mesh' and q.get('mesh_id')==[str(asset_id)] for path,q in route_hits))
+                self.assertEqual(routed(child_asset,'?region=1111111111111111')[0],422)
+                self.assertEqual(routed(child_asset,'?region=http%3A%2F%2F127.0.0.1')[0],422)
                 self.assertEqual(base64.b64decode(next(e for e in neighbor_events if e['type']=='neighbor-terrain')['data']),patch_fixture())
                 self.assertEqual(base64.b64decode(next(e for e in neighbor_events if e['type']=='neighbor-objects')['data']),b'neighbor fixture')
                 self.assertEqual(server.session.position,(128.,128.,25.))
@@ -335,9 +351,10 @@ class Tests(unittest.TestCase):
                     if removed and state['regionDiscovery']['active']==0:break
                     time.sleep(.05)
                 self.assertTrue(removed);self.assertEqual(state['regionDiscovery']['active'],0)
+                self.assertEqual(routed(child_asset)[0],422)
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1025},token=token)[0],400)
                 self.assertEqual(Image.open(io.BytesIO(asset('texture'))).convert('RGBA').getpixel((0,0)),(220,190,130,255))
-                self.assertEqual(asset('mesh'),b'mesh fixture');self.assertEqual(server.session.assets.metrics()['downloads'],2)
+                self.assertEqual(asset('mesh'),b'mesh fixture');self.assertEqual(server.session.assets.metrics()['downloads'],3)
                 next_assets=Assets(config,caporigin+'/seed',agent);next_assets.negotiate()
                 for _ in range(4):self.assertTrue(next_assets.slots.acquire(blocking=False))
                 try:self.assertEqual(next_assets.get('mesh',asset_id.hex),b'mesh fixture');self.assertEqual(next_assets.disk_hits,1)
