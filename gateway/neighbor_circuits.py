@@ -98,6 +98,7 @@ class ChildCircuit:
                 self.water_level=water
                 self.send(udp.HANDSHAKE_REPLY,self.parent.agent.bytes+self.parent.session.bytes+struct.pack('<I',2),True,True)
                 self.announced_to_client=True
+                self.parent.assets.set_region_caps(self.region.key,None)
                 self.publish('neighbor-region',name=name,offset=list(self.offset),width=self.region.width,height=self.region.height,
                              water=water,terrain=udp.region_terrain(body,end))
                 self.future=self.executor.submit(child_capabilities,self.parent.assets.config,self.announcement.seed)
@@ -133,7 +134,9 @@ class ChildCircuit:
             self.sock.send(bytes([packet[0]|udp.RESENT])+packet[1:])
             self.pending[seq]=(packet,now,retries+1,msg)
         if self.future is not None and self.future.done():
-            try:self.caps=self.future.result()
+            try:
+                self.caps=self.future.result()
+                self.parent.assets.set_region_caps(self.region.key,self.caps)
             except Exception:
                 self.close();return
             finally:self.future=None
@@ -156,6 +159,7 @@ class ChildCircuit:
         self.closed=True
         if self.future:self.future.cancel()
         self.sock.close()
+        if self.announced_to_client:self.parent.assets.remove_region_caps(self.region.key)
         if self.announced_to_client:self.publish('neighbor-remove')
 
 
