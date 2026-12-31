@@ -103,12 +103,13 @@ async function testEnvironment(device,camera,read){
  for(const module of [sky,water]){const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error');if(errors.length)throw Error(errors.map(e=>e.message).join('; '));}
  const target={format:'rgba8unorm'};
  const sp=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:sky,entryPoint:'vs'},fragment:{module:sky,entryPoint:'fs',targets:[target]}});
- const wp=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:water,entryPoint:'vs',buffers:[{arrayStride:12,attributes:[{shaderLocation:0,offset:0,format:'float32x3'}]}]},fragment:{module:water,entryPoint:'fs',targets:[target]}});
+ const wp=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:water,entryPoint:'vs',buffers:[{arrayStride:16,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32'}]}]},fragment:{module:water,entryPoint:'fs',targets:[target]}});
  const env=device.createBuffer({size:ENV_BYTES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
  const sampler=device.createSampler(),tex=device.createTexture({size:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING});
  const out=device.createTexture({size:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
- const vb=device.createBuffer({size:36,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
- device.queue.writeBuffer(vb,0,new Float32Array([-1,-1,.5,3,-1,.5,-1,3,.5]));
+ const vb=device.createBuffer({size:48,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
+ const writeWater=(horizon)=>device.queue.writeBuffer(vb,0,new Float32Array([-1,-1,.5,horizon,3,-1,.5,horizon,-1,3,.5,horizon]));
+ writeWater(0);
  const bind=(p,i,entries)=>device.createBindGroup({layout:p.getBindGroupLayout(i),entries});
  const envBind=p=>bind(p,p===sp?0:1,[{binding:0,resource:{buffer:env}}]);
  const texBind=p=>bind(p,p===sp?1:2,[{binding:0,resource:sampler},{binding:1,resource:tex.createView()},...(p===sp?[{binding:2,resource:tex.createView()},{binding:3,resource:tex.createView()}]:[])]);
@@ -132,6 +133,13 @@ async function testEnvironment(device,camera,read){
  const blue=await draw({...day,water:[0,.2,.9],fresnel_scale:0,fresnel_offset:0},wp);
  const red=await draw({...day,water:[.9,.2,0],fresnel_scale:0,fresnel_offset:0},wp);
  if(!(blue[2]>blue[0]+60&&red[0]>red[2]+60))throw Error('water fog tint '+JSON.stringify([blue,red]));
+ // A distant ocean extension must disappear into the sky, but real region water must not.
+ const farEye=[...view];farEye[14]=7000;
+ writeWater(1);
+ const distantOcean=await draw(day,wp,false,false,farEye);
+ writeWater(0);
+ const distantRegion=await draw(day,wp,false,false,farEye);
+ if(!(distantOcean[3]===0&&distantRegion[3]>180))throw Error('horizon fade '+JSON.stringify([distantOcean,distantRegion]));
  // Clouds cannot colour rays below the horizon, in either palette mode.
  const below=[1,-.05,0,1,0,0,1,0,.05,1,0,0,0,3,3,0];
  for(const compatible of [true,false]){
