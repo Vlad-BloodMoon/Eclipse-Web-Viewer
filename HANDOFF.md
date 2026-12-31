@@ -1,5 +1,7 @@
 # Reprise Eclipse — état au 31 décembre 2026
 
+**Lot interne Alpha 22 :** [env/LOD/textures](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha22-environment/ENVIRONMENT-ALPHA22.md), code `2dcd19fde98a9a02308632cd63507bafb8d8d09d`, [CI 52977396531](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52977396531). Navigation CI 52974578160 verte; lot combiné à vérifier. Alpha 21 reste installé. Cycle OpenSim par défaut authentique vérifié sur l'asset public, presets locaux, lune taille/alpha, diagnostic, hystérésis LOD et suppression requêtes texture sans gain. Tests Python/Node locaux verts ; GPU local indisponible (binaire Chromium absent), CI GPU requise. Aucun résultat de performance réelle encore.
+
 ## Lot interne suivant (non déployé)
 [dev/alpha22-navigation](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/tree/dev/alpha22-navigation), commit `2413b2368f9e69b92b8665e5cee667d9648c2509`, [CI 52974578160](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52974578160). Tests locaux verts : rotation/strafe, poses caméra, LOD stable à œil fixe (ancien comportement reproduit). Voir NAVIGATION-ALPHA22.md sur cette branche. Vérifier la CI, ne pas demander une installation de ce sous-lot. Alpha 21 demeure installé. Continuer les déformations avec déplacement caméra, EEP, textures et compatibilité physique serveur.
 
