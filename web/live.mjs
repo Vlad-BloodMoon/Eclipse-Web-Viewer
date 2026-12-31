@@ -190,7 +190,11 @@ export async function activateLive(core, callbacks) {
       if(neighborWorker&&!neighborBusy&&view&&neighborMeta.size&&performance.now()-lastNeighborBuild>750){
         lastNeighborBuild=performance.now();neighborBusy=true;neighborWorker.postMessage({type:'build',width:active.width,height:active.height,view});
       }
-      if(worker&&!workerBusy&&arrived&&(performance.now()-lastObjects>750||result.closed)){
+      // Start presenting newly arrived geometry early; back off when a build
+      // itself is costly rather than hard-waiting 750 ms after every batch.
+      const loading=loader&&(loader.active||loader.queue.size||loader.pending.size);
+      const sceneInterval=loading?Math.max(160,Math.min(1500,2*(buildMs+uploadMs))):750;
+      if(worker&&!workerBusy&&arrived&&(performance.now()-lastObjects>sceneInterval||result.closed)){
         const force=objectDirty;objectDirty=false;lastObjects=performance.now();workerBusy=true;
         worker.postMessage({type:'build',force,earlyDemand:true,options:{width:active.width,height:active.height,bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view,limit:Number(document.querySelector('#geometry-quality').value)}});
       }

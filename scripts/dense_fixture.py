@@ -2,7 +2,7 @@
 import base64, io, json, struct, threading, time, urllib.parse, zlib
 from PIL import Image
 
-N=800; MESHES=128; TEXTURES=256
+N=800; MESHES=800; TEXTURES=800
 def ident(i):return i.to_bytes(16,'big')
 def u32(i):return struct.pack('<I',i)
 def vec(*v):return struct.pack('<3f',*v)
@@ -28,7 +28,7 @@ def make_mesh():
     return b'<?llsd/binary?>\n'+llsd(dict(high_lod=dict(offset=0,size=len(payload))))+payload
 def make_texture():
     # Opaque RGB with spatial variation (not a single-pixel image).
-    w=256;img=Image.frombytes('RGB',(w,w),bytes((v for y in range(w) for x in range(w) for v in ((x*13+y*3)%256,(x*7+y*11)%256,(x+y*17)%256))))
+    w=512;img=Image.frombytes('RGB',(w,w),bytes((v for y in range(w) for x in range(w) for v in ((x*13+y*3)%256,(x*7+y*11)%256,(x+y*17)%256))))
     out=io.BytesIO();img.save(out,format='JPEG2000');return out.getvalue()
 def packet(i):
     tex=ident(10000+i%TEXTURES)

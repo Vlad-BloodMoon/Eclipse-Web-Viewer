@@ -50,7 +50,7 @@ async function run(){
  el('login-form').requestSubmit();
  await waitFor(()=>/\b[1-9]\d*\/\d+ loaded mesh instances/.test(el('objects').textContent)&&/\b[1-9]\d* resident/.test(el('texture-status').textContent)&&startupGPU.frames>framesBefore,'First scene');
  const firstMs=Math.round(performance.now()-t);
- await waitFor(()=>el('objects').textContent.includes('800/800 loaded mesh instances')&&el('objects').textContent.includes('409600 object triangles')&&el('texture-status').textContent.includes('0/256 required texture IDs missing')&&el('asset-status').textContent.includes('0 pending ('),'Full scene');
+ await waitFor(()=>el('objects').textContent.includes('800/800 loaded mesh instances')&&el('objects').textContent.includes('409600 object triangles')&&el('texture-status').textContent.includes('0/800 required texture IDs missing')&&el('asset-status').textContent.includes('0 pending ('),'Full scene');
  await waitFor(()=>denseDraw.max>=409600*3,'Full geometry submitted');
  await startupGPU.device.queue.onSubmittedWorkDone();
  const completeMs=Math.round(performance.now()-t),after=await stats();
@@ -65,13 +65,13 @@ async function run(){
 let result;
 try{
  const cold=await run();
- if(cold.requests!==384)throw Error('Cold missing/duplicate requests '+JSON.stringify(cold));
+ if(cold.requests!==1600)throw Error('Cold missing/duplicate requests '+JSON.stringify(cold));
  // Normal disconnect closes the loader and flushes persistent cache.
  el('logout').click();await waitFor(()=>!el('login-layer').hidden&&!el('login').disabled,'Logout');
  await sleep(1200);
  const warm=await run();
  if(warm.requests!==0)throw Error('Warm scene re-requested assets: '+JSON.stringify(warm));
- result={ok:true,message:'Dense actual viewer with mock gateway, real GPU submits/readback, 800 mesh instances / 409600 triangles / 384 distinct assets: '+JSON.stringify({cold,warm})};
+ result={ok:true,message:'Dense actual viewer with mock gateway, real GPU submits/readback, 800 mesh instances / 409600 triangles / 1600 distinct assets: '+JSON.stringify({cold,warm})};
 }catch(e){result={ok:false,message:String(e.stack??e)};}
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>

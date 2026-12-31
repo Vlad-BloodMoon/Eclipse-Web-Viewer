@@ -48,3 +48,18 @@ et UI restent des chantiers distincts.
   world geometry or downloads. Browser fixture exercises raw/decoded
   isolation, batched writes, decoded mesh worker and a 64-distinct-texture
   cold/warm queue. This is synthetic and not a full scene rendering test.
+
+## Stage 3 — full live viewer fixture
+The browser logs in through a loopback mock of the gateway API and receives
+valid compressed object updates and a LayerData patch. The production viewer,
+WASM, scene worker, texture and mesh workers, IndexedDB and WebGPU render path
+run together. Offscreen software WebGPU provides real GPU submissions and
+pixel readback; this is not a real grid/network or physical GPU FPS benchmark.
+A completed CI run with 800 instances, 409600 triangles, 384 distinct assets
+(256 256x256 textures, 128 meshes) measured 5069 ms complete at cold login
+(384 requests, 9.2 MiB), and 2267 ms complete on cached login (zero requests),
+with all objects and textures resident. First scene observation 1770 ms cold,
+2081 ms warm. Increasing fixture to 1600 distinct assets at 512x512 puts
+more pressure on the real pipeline. Adaptive scene-build interval replaces
+fixed 750 ms during loading; GPU frame submission respects previous-frame
+completion, avoiding an unbounded render queue.
