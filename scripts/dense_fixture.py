@@ -11,6 +11,7 @@ def vec(*v):return struct.pack('<3f',*v)
 def blob(b,n):return len(b).to_bytes(n,'little')+b
 def llsd(v):
     if isinstance(v,bytes):return b'b'+struct.pack('>I',len(v))+v
+    if isinstance(v,bool):return b'1' if v else b'0'
     if isinstance(v,int):return b'i'+struct.pack('>i',v)
     if isinstance(v,float):return b'r'+struct.pack('>d',v)
     if isinstance(v,list):return b'['+struct.pack('>I',len(v))+b''.join(map(llsd,v))+b']'
@@ -26,7 +27,7 @@ def make_mesh():
         for x in range(16):
             a=y*17+x;b=a+1;c=a+17;d=c+1;indices.extend((a,b,c,b,d,c))
     def us(v):return struct.pack('<'+'H'*len(v),*v)
-    payload=zlib.compress(llsd([dict(Position=us(pos),Normal=us(normal),TexCoord0=us(uv),TriangleList=us(indices),PositionDomain=dict(Min=[-.5,-.5,-.5],Max=[.5,.5,.5]))]))
+    payload=zlib.compress(llsd([dict(NoGeometry=True),dict(Position=us(pos),Normal=us(normal),TexCoord0=us(uv),TriangleList=us(indices),PositionDomain=dict(Min=[-.5,-.5,-.5],Max=[.5,.5,.5]))]))
     return b'<?llsd/binary?>\n'+llsd(dict(high_lod=dict(offset=0,size=len(payload))))+payload
 def make_texture(w=512):
     # Opaque RGB with spatial variation (not a single-pixel image).
@@ -72,6 +73,7 @@ class DenseFixture:
             elif route in ('view','controls'):reply({})
             else:reply({},404)
         elif route=='config':
+            if WELCOME:time.sleep(.4)
             reply(dict(gateway='world-alpha-20',loginUri='http://fixture.invalid:8002/',insecure=False,publicRelay=True,rawTextures=True,assetConcurrency=10 if WELCOME else 6,bandwidthKbps=1500))
         elif route=='grid-info':reply(dict(gridname='Dense fixture'))
         elif route=='events':

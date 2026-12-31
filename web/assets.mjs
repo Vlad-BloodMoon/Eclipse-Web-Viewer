@@ -106,7 +106,7 @@ export function decodePbrMaterial(bytes){
 }
 
 export class AssetLoader {
- constructor(auth,onChange,onTexture,concurrency=4,rawTextures=false,cacheScope=null,settings={}){this.disk=rawTextures&&cacheScope&&typeof indexedDB!=='undefined'?new LocalAssetCache(cacheScope,settings.cacheMiB):null;this.rawTextures=rawTextures;this.meshDecoder=typeof Worker!=='undefined'?new MeshDecoder((globalThis.navigator?.hardwareConcurrency??2)>=6?2:1):null;this.decoder=rawTextures?new TextureDecoder(settings.workers):null;this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(rawTextures?10:4,concurrency));this.maxConcurrency=this.concurrency;this.networkBackoffUntil=0;this.networkSuccesses=0;this.meshBytes=0;this.sculptBytes=0;this.materialBytes=0;this.resident=new Map();this.localDeferred=new Set();this.deferredRequirements=new Map();this.settings=settings;this.negative=new Map();this.lastDemand=new Set();this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.dataTextures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.requestedSince=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();this.bodyMs=0;this.bodyCount=0;this.materialDecodeMs=0;this.materialDecodeCount=0;this.jobLimit=this.concurrency+(rawTextures?this.decoder.lanes.length*2:0);this.networkActive=0;this.networkGeometry=0;this.networkWait=[];this.rawInflight=new Map();this.rawMemory=new Map();this.rawPersisted=new Set();this.rawReuse=0;this.rawBytes=0;this.decodedHits=0;this.decodedMeshHits=0;this.upgrades=0;this.upgradeCandidates=[];this.upgradeAttempts=new Map();this.upgrading=false;}
+ constructor(auth,onChange,onTexture,concurrency=4,rawTextures=false,cacheScope=null,settings={}){this.disk=rawTextures&&cacheScope&&typeof indexedDB!=='undefined'?new LocalAssetCache(cacheScope,settings.cacheMiB):null;this.rawTextures=rawTextures;this.geometryAbsentFrames=new Map();this.geometryRepairs=new Set();this.geometryRepairCount=0;this.meshDecoder=typeof Worker!=='undefined'?new MeshDecoder((globalThis.navigator?.hardwareConcurrency??2)>=6?2:1):null;this.decoder=rawTextures?new TextureDecoder(settings.workers):null;this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(rawTextures?10:4,concurrency));this.maxConcurrency=this.concurrency;this.networkBackoffUntil=0;this.networkSuccesses=0;this.meshBytes=0;this.sculptBytes=0;this.materialBytes=0;this.resident=new Map();this.localDeferred=new Set();this.deferredRequirements=new Map();this.settings=settings;this.negative=new Map();this.lastDemand=new Set();this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.dataTextures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.requestedSince=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();this.bodyMs=0;this.bodyCount=0;this.materialDecodeMs=0;this.materialDecodeCount=0;this.jobLimit=this.concurrency+(rawTextures?this.decoder.lanes.length*2:0);this.networkActive=0;this.networkGeometry=0;this.networkWait=[];this.rawInflight=new Map();this.rawMemory=new Map();this.rawPersisted=new Set();this.rawReuse=0;this.rawBytes=0;this.decodedHits=0;this.decodedMeshHits=0;this.upgrades=0;this.upgradeCandidates=[];this.upgradeAttempts=new Map();this.upgrading=false;}
  map(kind){return kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:kind==='legacy'?this.legacy:kind==='pbr'?this.pbr:kind==='data'?this.dataTextures:this.textures;}
  request(kind,id,priority=0,region=null){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
@@ -164,6 +164,34 @@ export class AssetLoader {
    if(this[field]+bytes>limit)throw budgetError();
    this[field]+=bytes;this.resident.set(kind+id,{kind,id,bytes,field});this.map(kind).set(id,data);
  }
+ // The worker is the owner of transferred mesh/sculpt buffers. If two
+ // successive scene snapshots still report a resident ID as absent, rehydrate
+ // once via the usual cache/network path; never repeatedly transfer detached data.
+ reconcileGeometry(meshIds=[],sculptIds=[]){
+   const next=new Map(),counts={queued:0,active:0,retry:0,deferred:0,unavailable:0,residentMissing:0,notDemanded:0,untracked:0,repaired:0};
+   for(const [kind,ids] of [['mesh',meshIds],['sculpt',sculptIds]])for(const [id,n] of ids){
+     const key=kind+id,map=this.map(kind),value=map.get(id),want=this.desired.get(key);
+     if(this.inflight.has(key)){counts.active+=n;continue;}
+     if(this.pending.has(key)){counts.queued+=n;continue;}
+     if(this.retrying.has(key)){counts.retry+=n;continue;}
+     if(this.localDeferred.has(key)){counts.deferred+=n;continue;}
+     if(map.has(id)&&!value){counts.unavailable+=n;continue;}
+     if(value){
+       counts.residentMissing+=n;
+       if(!want)continue;
+       next.set(key,value);
+       if(this.geometryAbsentFrames.get(key)!==value||this.geometryRepairs.has(key))continue;
+       this.geometryRepairs.add(key);this.geometryRepairCount++;counts.repaired+=n;
+       const entry=this.resident.get(key);if(entry){this.resident.delete(key);this[entry.field]-=entry.bytes;}
+       map.delete(id);this.onChange(kind,id);this.request(kind,id,want.priority,want.region);
+       continue;
+     }
+     if(!want)counts.notDemanded+=n;
+     else{counts.untracked+=n;this.request(kind,id,want.priority,want.region);}
+   }
+   this.geometryAbsentFrames=next;
+   return counts;
+ }
  rememberFailure(kind,id,status,region){
    const key=kind+id;this.map(kind).set(id,null);const regions=this.negative.get(key)?.regions??new Set();regions.add(region??null);this.negative.set(key,{kind,id,status,regions});
    while(this.negative.size>1024){const old=this.negative.keys().next().value,entry=this.negative.get(old);this.negative.delete(old);this.map(entry.kind).delete(entry.id);this.onChange(entry.kind,entry.id);}
@@ -212,7 +240,7 @@ export class AssetLoader {
        else{this.rememberFailure(kind,id,error.status,error.region);this.retried.delete(key);this.failures++;const reason=kind+' '+(error.status?'HTTP '+error.status:(error.materialReason??'decode/transport'));this.failureTypes.set(reason,(this.failureTypes.get(reason)??0)+1);}
      }}).finally(()=>{
        this.active--;this.inflight.delete(key);if(!this.queue.has(key))this.pending.delete(key);
-       if(!this.closed){if(!this.retrying.has(key)&&!this.queue.has(key))this.onChange(kind,id);this.schedule();}
+       if(!this.closed){try{if(!this.retrying.has(key)&&!this.queue.has(key))this.onChange(kind,id);}catch{this.deliveryFailures=(this.deliveryFailures??0)+1;}finally{this.schedule();}}
      });
    }
    if(!this.queue.size&&this.active<this.jobLimit&&!this.closed)this.tryUpgrade();

@@ -374,3 +374,42 @@ console.log('Alpha 18: budget failures do not churn decoded assets; minimum real
  assert.equal(a.concurrency,8);assert.equal(a.maxConcurrency,10);a.stop();
  console.log('HTTP concurrency backs off on relay pressure and gradually recovers');
 }
+
+// Real NoGeometry slots survive decoding, transfer to scene worker and rendering.
+// Alpha 20 dereferenced f.normals outside the null guard and dropped this mesh.
+{
+ const {deliverGeometry}=await import('../web/live.mjs');
+ const {SceneEngine}=await import('../web/scene-engine.mjs');
+ const data={Position:u16(0,0,0,65535,0,0,0,65535,0),TexCoord0:u16(0,0,65535,0,0,65535),TriangleList:u16(0,1,2),PositionDomain:{Min:[-.5,-.5,-.5],Max:[.5,.5,.5]}};
+ const p=deflateSync(llsd([{NoGeometry:true},data]));
+ const m=await decodeMesh(cat(bytes('<?llsd/binary?>\n'),llsd({high_lod:{offset:0,size:p.length},low_lod:{offset:p.length,size:p.length}}),p,p));
+ assert.equal(m.faces[0],null);assert.equal(m.alternatives[0].faces[0],null);
+ const id='a'.repeat(32), engine=new SceneEngine(),o={...store.items.get(10),meshId:id};
+ engine.objects.items.set(o.id,o);
+ let scene=engine.build({width:256,height:256,position:o.pos,bounds:false});
+ assert.equal(scene.result.meshWaiting,1);assert.deepEqual(scene.result.missingMeshIds,[[id,1]]);
+ deliverGeometry({postMessage(msg,transfer){const delivered=structuredClone(msg,{transfer});engine.mesh(delivered.id,delivered.mesh);}},'mesh',id,m);
+ assert.equal(m.faces[1].positions.byteLength,0);
+ scene=engine.build({width:256,height:256,position:o.pos,bounds:false});
+ assert.equal(scene.result.meshWaiting,0);assert.equal(scene.result.meshCount,1);assert.equal(scene.result.triangles,1);
+ assert.equal(scene.result.batches[0].id,faces[1].id);
+ console.log('NoGeometry material slot: decoded LLSD, transferred real arrays and rendered correct face');
+}
+{
+ const id='a'.repeat(32);const a=new AssetLoader({},()=>{},()=>{},1);a.ready=true;a.schedule=()=>{};
+ a.request('mesh',id,0);a.pending.clear();a.queue.clear();
+ const resident={};a.storeResident('mesh',id,resident,64);
+ const first=a.reconcileGeometry([[id,3]]);assert.equal(first.residentMissing,3);assert.equal(first.repaired,0);
+ const second=a.reconcileGeometry([[id,3]]);assert.equal(second.repaired,3);assert.equal(a.meshBytes,0);assert(a.pending.has('mesh'+id));
+ a.pending.clear();a.queue.clear();a.storeResident('mesh',id,{},64);
+ a.reconcileGeometry([[id,3]]);assert.equal(a.reconcileGeometry([[id,3]]).repaired,0);
+ a.stop();console.log('Absent resident mesh reconciled once; no repair storm');
+}
+{
+ const small={...decoded.faces[0],positions:Float32Array.from(decoded.faces[0].positions,v=>v*.1)};
+ const high={...decoded,triangles:2,faces:[{...decoded.faces[0],indices:new Uint16Array([0,1,2,0,1,2])}]};
+ const mesh={...high,alternatives:[{...decoded,lod:'lowest_lod',faces:[small]}]};
+ const result=buildTexturedObjects(store,256,256,{meshes:new Map([['abc',mesh]]),position:[100,100,25],limit:0,completeScene:true});
+ assert.equal(result.protectedSurfaceLod,1);assert.equal(result.lodReduced,0);
+ console.log('Same-slot collapsed near surface protected from lowest LOD');
+}

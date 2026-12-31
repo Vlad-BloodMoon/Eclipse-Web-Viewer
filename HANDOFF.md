@@ -1,5 +1,8 @@
 # Reprise Eclipse — état au 31 décembre 2026
 
+## Nouveau chantier interne — 31/12/2026
+La branche `fix/alpha21-mesh-delivery` contient le correctif concret du transfert NoGeometry, les diagnostics de cohérence, la protection de surface LOD et la suppression du flash au démarrage. [MESH-DELIVERY-ALPHA21.md](MESH-DELIVERY-ALPHA21.md) : preuve, limites et tests. CI navigateur à vérifier, pas de déploiement. Alpha 20 reste installé.
+
 ## Point de départ obligatoire
 - **Pilote installé : World Alpha 20** (Mickaël confirme la mise à jour et la connexion, pas la recette visuelle). Code de référence : `1de364b35b78386dc5012f37da4dcdcf3a74668c`, branche [dev/alpha20-pilot](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/tree/dev/alpha20-pilot). Ne pas repartir de main (plus ancien), ni d'un ancien dossier de travail. Lire TODO.md, AGENTS.md, README.md, docs/ARCHITECTURE.md et les commits récents de la branche active. Vérifier le HEAD à chaque reprise.
 - [CI du code exact livré](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52968385898) réussie, artifact ID 18332225305, nom `eclipse-alpha20-bloodmoon-pilot`, expiration 7 janvier 2027 ; SHA du ZIP annoncé par GitHub : fc72d7e350772c430e1e0f76444fb8323f75a56a53d1eac1f338d807523a5257. Le commit documentaire ultérieur n'est pas une nouvelle version binaire.

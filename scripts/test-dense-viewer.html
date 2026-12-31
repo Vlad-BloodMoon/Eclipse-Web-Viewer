@@ -23,6 +23,12 @@ HTMLCanvasElement.prototype.getContext=function(kind,...args){
 </script>
 <script>
 const denseDraw={count:0,max:0,drawCalls:0,frames:0};
+let offlineFixtureBeforeLogin=false;
+const startupObserver=new MutationObserver(()=>{
+ const source=document.getElementById('source')?.textContent??'';
+ if(document.getElementById('login-layer')?.hidden&&/synthetic layerdata protocol fixture/i.test(source))offlineFixtureBeforeLogin=true;
+});
+startupObserver.observe(document.documentElement,{subtree:true,childList:true,characterData:true});
 const realDraw=GPURenderPassEncoder.prototype.draw;
 GPURenderPassEncoder.prototype.draw=function(n,...rest){denseDraw.count+=n;denseDraw.drawCalls++;return realDraw.call(this,n,...rest);};
 const realSubmit=GPUQueue.prototype.submit;
@@ -42,15 +48,16 @@ async function waitFor(test,description,ms=100000){
 }
 async function stats(){return fetch('./api/fixture-stats').then(r=>r.json());}
 async function run(){
- await waitFor(()=>el('login-layer')&&!el('login-layer').hidden&&!el('login').disabled,'Login');
+ await waitFor(()=>el('login-layer')&&!el('login-layer').hidden&&!el('login').disabled&&el('boot-layer').hidden,'Login');
+ if(offlineFixtureBeforeLogin)throw Error('Offline terrain appeared before live login');
  el('avatar-login').value='Fixture Resident';el('password').value='fixture-only';el('device-cache').checked=true;
  el('render-scale').value='0.5';el('draw-distance').value='64';el('environment-rate').value='0';
  el('render-scale').dispatchEvent(new Event('change'));
  const before=await stats(),t=performance.now();denseDraw.max=0;const framesBefore=startupGPU.frames;
  el('login-form').requestSubmit();
- await waitFor(()=>/\b[1-9]\d*\/\d+ loaded mesh instances/.test(el('objects').textContent)&&/\b[1-9]\d* resident/.test(el('texture-status').textContent)&&startupGPU.frames>framesBefore,'First scene');
+ await waitFor(()=>/\b[1-9]\d*\/\d+ drawn mesh instances/.test(el('objects').textContent)&&/\b[1-9]\d* resident/.test(el('texture-status').textContent)&&startupGPU.frames>framesBefore,'First scene');
  const firstMs=Math.round(performance.now()-t);
- const fullMesh=before.objects+'/';const meshStatus=()=>el('objects').textContent.includes(fullMesh+before.objects+' loaded mesh instances');
+ const fullMesh=before.objects+'/';const meshStatus=()=>el('objects').textContent.includes(fullMesh+before.objects+' drawn mesh instances');
  const textureStatus=()=>el('texture-status').textContent.startsWith(before.textures+' resident · 0/'+before.textures+' required texture IDs missing');
  const drained=()=>/ · 0 pending \(/.test(el('asset-status').textContent);
  const meshTriangles=before.objects*512;

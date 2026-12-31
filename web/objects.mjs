@@ -248,8 +248,25 @@ export function collectAssetDemand(store,opts={}){
  return [...requests.values()].sort((a,b)=>a.priority-b.priority);
 }
 
+// Preserve a large nearby surface when a supplied lower LOD has the same
+// material slot but has collapsed most of that slot's actual geometry.
+// Cache by decoded face identity: the triangle scan happens only once.
+const surfaceAreas=new WeakMap();
+function faceArea(face){
+ if(!face?.indices.length)return 0;
+ if(surfaceAreas.has(face))return surfaceAreas.get(face);
+ const p=face.positions,idx=face.indices;let sum=0;
+ for(let j=0;j<idx.length;j+=3){
+   const a=idx[j]*3,b=idx[j+1]*3,c=idx[j+2]*3;
+   const x=p[b]-p[a],y=p[b+1]-p[a+1],z=p[b+2]-p[a+2],u=p[c]-p[a],v=p[c+1]-p[a+1],w=p[c+2]-p[a+2];
+   sum+=Math.hypot(y*w-z*v,z*u-x*w,x*v-y*u)*.5;
+ }
+ surfaceAreas.set(face,sum);return sum;
+}
+const lodRank=lod=>['high_lod','medium_lod','low_lod','lowest_lod'].indexOf(lod);
+const goodGeometryId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)&&!/^0+$/.test(id);
 export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),legacy=new Map(),pbr=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),primCore=null,limit=240000,completeScene=false,vertexCache=null}={}){
- const activeCacheKeys=new Set(),groups=new Map(),alphaGroups=new Set(),batchInfo=new Map(),legacyReady=new Set(),pbrReady=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let softOverrun=0,specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
+ const activeCacheKeys=new Set(),groups=new Map(),alphaGroups=new Set(),batchInfo=new Map(),legacyReady=new Set(),pbrReady=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();const missingMeshIds=new Map(),missingSculptIds=new Map();let invalidGeometryIds=0,meshInvisible=0,meshInstances=0,protectedSurfaceLod=0;let softOverrun=0,specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
  const selection=sceneOrder(store,{position,view}),order=selection.order;culled=selection.culled;
  // Render actual mesh assets before tessellated sculpties or diagnostic boxes.
  // Reserve a useful share of the scene budget for ordinary prims/sculpts.
@@ -263,6 +280,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   const requestHere=(kind,id,priority)=>{const key=kind+id;if((requested.get(key)??Infinity)<=priority)return;requested.set(key,priority);request(kind,id,priority,o.regionKey);};
   const av=o.pcode===47;if(av){avatars++;if(!markers)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
   let loaded=o.meshId?meshes.get(o.meshId):null;
+  if(o.meshId)meshInstances++;
   if(o.meshId&&!loaded&&!meshes.has(o.meshId)){
     for(const id of new Set(Object.values(o.renderMaterials??{})))requestHere('pbr',id,priority-3);
   }
@@ -271,19 +289,23 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     const levels=[loaded,...(loaded.alternatives??[])],angular=Math.max(...o.scale)/Math.max(1,distance);
     const preferred=angular>.13?0:angular>.045?1:angular>.015?2:3;
     const available=Math.min(limit-triangles,meshBudget-meshTriangles);
-    const preferredLevels=levels.slice(Math.min(preferred,levels.length-1)),share=available/Math.max(1,remainingMeshes--),fair=Math.min(available,Math.max(1024,share*3,angular>.13?meshBudget*.12:0));
+    const indexed=levels.every(level=>lodRank(level.lod)>=0);
+    const preferredLevels=indexed?(levels.filter(level=>lodRank(level.lod)>=preferred).length?levels.filter(level=>lodRank(level.lod)>=preferred):[levels[levels.length-1]]):levels.slice(Math.min(preferred,levels.length-1)),share=available/Math.max(1,remainingMeshes--),fair=Math.min(available,Math.max(1024,share*3,angular>.13?meshBudget*.12:0));
     let chosen=preferredLevels.find(level=>level.triangles<=fair)
        ??levels.find(level=>level.triangles<=fair)
        ??preferredLevels.find(level=>level.triangles<=available)
        ??levels.find(level=>level.triangles<=available);
     if(!chosen&&completeScene)chosen=levels.reduce((a,b)=>a.triangles<=b.triangles?a:b);
-    if(completeScene&&angular>.13&&chosen&&chosen!==loaded){
+    if(completeScene&&angular>.045&&chosen&&chosen!==loaded){
       // Low LODs may explicitly omit whole material faces. For large nearby
       // objects retain the cheapest level that has all visible high-LOD faces.
-      const essential=loaded.faces.flatMap((f,i)=>f?.indices.length&&(o.faces?.[i]?.color?.[3]??1)>=.02?[i]:[]);
-      if(essential.some(i=>!chosen.faces[i]?.indices.length)){
-        const valid=levels.filter(level=>essential.every(i=>level.faces[i]?.indices.length));
-        if(valid.length)chosen=valid.reduce((a,b)=>a.triangles<=b.triangles?a:b);
+      const essential=loaded.faces.flatMap((f,i)=>f?.indices.length&&((o.faces?.[i]?.color?.[3]??1)>=.02||o.renderMaterials?.[i])?[i]:[]);
+      const coverage=level=>essential.every(i=>{
+        const area=faceArea(loaded.faces[i]);return level.faces[i]?.indices.length&&(!area||faceArea(level.faces[i])>=area*.55);
+      });
+      if(!coverage(chosen)){
+        const valid=levels.filter(coverage);
+        if(valid.length){chosen=valid.reduce((a,b)=>a.triangles<=b.triangles?a:b);protectedSurfaceLod++;}
       }
     }
     if(!chosen){budgetDeferred++;skipped++;continue;}
@@ -320,7 +342,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   if(o.meshId)requestHere('mesh',o.meshId,priority-5);
   if(o.meshId&&!meshes.has(o.meshId)){for(const id of new Set((o.faces??[]).slice(0,8).filter(f=>f.color[3]>=.02).map(f=>f.id)))if(id&&id!=='5748deccf629461c9a36a35a221fe21f'&&id!=='8dcd4a482d3749099f78f7a9eb4ef903')requestHere('texture',id,priority+80);}
   let geom=av?ball:primitive,proxy=false;
-  if(!loaded&&!geom){if(o.meshId){if(meshes.has(o.meshId))meshUnavailable++;else meshWaiting++;}else if(o.sculpt)sculptBounds++;else {shapeBounds++;const k=shapeFamily(o.form);unsupportedShapes[k]=(unsupportedShapes[k]??0)+1;}if(!bounds){skipped++;continue;}if(o.faces?.length&&o.faces.every(f=>f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')){skipped++;continue;}geom=box;proxy=true;}
+  if(!loaded&&!geom){if(o.meshId){if(!goodGeometryId(o.meshId))invalidGeometryIds++;else if(meshes.has(o.meshId))meshUnavailable++;else{meshWaiting++;missingMeshIds.set(o.meshId,(missingMeshIds.get(o.meshId)??0)+1);}}else if(o.sculpt){sculptBounds++;if(o.sculptId){if(!goodGeometryId(o.sculptId))invalidGeometryIds++;else if(!sculpts.has(o.sculptId))missingSculptIds.set(o.sculptId,(missingSculptIds.get(o.sculptId)??0)+1);}}else {shapeBounds++;const k=shapeFamily(o.form);unsupportedShapes[k]=(unsupportedShapes[k]??0)+1;}if(!bounds){skipped++;continue;}if(o.faces?.length&&o.faces.every(f=>f.color[3]<.02||f.id==='8dcd4a482d3749099f78f7a9eb4ef903')){skipped++;continue;}geom=box;proxy=true;}
   const pieces=[];
   if(loaded){for(let i=0;i<loaded.faces.length;i++){const face=loaded.faces[i];if(face)pieces.push({face:i,mesh:face});}}
   else if(geom){
@@ -410,10 +432,11 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    }
    if(cacheKey!==null)vertexCache.put(cacheKey,piece.mesh,material,signature,arr.data.slice(beginVertex,arr.length));
   }
+  if(o.meshId&&loaded&&!drawn)meshInvisible++;
   if(drawn){rendered++;if(!av&&!proxy){if(hasTexture&&hasSolid)mixedObjects++;else if(hasTexture)texturedObjects++;else if(hasSolid)solidObjects++;}if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else if(loaded.primitive)primCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
  }
  if(vertexCache)vertexCache.removeInactive(activeCacheKeys);
- return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:a.finish(),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,softOverrun,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
+ return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:a.finish(),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,softOverrun,meshCandidates,lodReduced,materialDeferred,meshInstances,meshInvisible,protectedSurfaceLod,invalidGeometryIds,missingMeshIds:[...missingMeshIds],missingSculptIds:[...missingSculptIds],errors:store.errors};
 }
 
 

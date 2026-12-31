@@ -42,7 +42,7 @@ export class SceneEngine {
  sculpt(id,data){if(data===undefined){this.sculpts.delete(id);for(const key of this.sculptGeometry.keys())if(key.startsWith(id+':'))this.sculptGeometry.delete(key);}else this.sculpts.set(id,data);this.dirty=true;}
  material(kind,id,data){const map=kind==='legacy'?this.legacy:this.pbr;if(data===undefined)map.delete(id);else map.set(id,data);this.dirty=true;}
  mesh(id,data){if(data===undefined)this.meshes.delete(id);else this.meshes.set(id,data);this.dirty=true;}
- demand(opts){return collectAssetDemand(this.combined(opts.agent),{...opts,meshes:this.meshes,legacy:this.legacy,pbr:this.pbr});}
+ demand(opts){return collectAssetDemand(this.combined(opts.agent),{...opts,meshes:this.meshes,legacy:this.legacy,pbr:this.pbr,sculpts:this.sculpts});}
  build(opts,force=false){
    if(!this.dirty&&!force)return {type:'idle',received:this.received()};
    this.dirty=false;const start=performance.now();
@@ -60,3 +60,8 @@ export class SceneEngine {
    return {type:'scene',result,items,requests:[...requests.values()].sort((a,b)=>a.priority-b.priority),received:this.objects.items.size,buildMs:Math.round(performance.now()-start),transfer};
  }
 }
+
+
+
+
+
