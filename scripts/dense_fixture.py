@@ -82,7 +82,7 @@ class DenseFixture:
             else:reply({},404)
         elif route=='config':
             if WELCOME:time.sleep(.4)
-            reply(dict(gateway='world-alpha-22',loginUri='http://fixture.invalid:8002/',insecure=False,publicRelay=True,rawTextures=True,assetConcurrency=10 if WELCOME else 6,bandwidthKbps=1500))
+            reply(dict(gateway='world-alpha-23',loginUri='http://fixture.invalid:8002/',insecure=False,publicRelay=True,rawTextures=True,assetConcurrency=10 if WELCOME else 6,bandwidthKbps=1500))
         elif route=='grid-info':reply(dict(gridname='Dense fixture'))
         elif route=='events':
             with self.lock:

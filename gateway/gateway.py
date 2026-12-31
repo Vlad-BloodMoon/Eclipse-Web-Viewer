@@ -11,7 +11,7 @@ from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,RA
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-22'
+VERSION='world-alpha-23'
 
 class GatewayError(Exception): pass
 
@@ -145,10 +145,10 @@ class Session:
         self.seq=0; self.pending={}; self.seen=collections.OrderedDict()
         self.started=time.monotonic(); self.last_rx=self.started; self.last_update=0.
         self.chat=collections.deque(maxlen=8); self.cache_misses=collections.OrderedDict(); self.last_cache=0.; self.last_chat=0.
-        self.controls=0; self.controls_until=0.; self.heading=0.; self.control_serial=-1; self.sent_controls=0; self.sent_heading=0.; self.followup=False; self.arrived=False
+        self.running=False; self.sent_running=False; self.flying=False; self.controls=0; self.controls_until=0.; self.heading=0.; self.control_serial=-1; self.sent_controls=0; self.sent_heading=0.; self.followup=False; self.arrived=False
         self.water_level=None; self.view=None; self.handshake=False; self.movement=False; self.position=(self.width/2.,self.height/2.,25.)
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
-        self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1024*1024); self.sock.connect(self.address); self.sock.settimeout(.1)
+        self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1024*1024); self.sock.connect(self.address); self.sock.settimeout(.05)
 
     def event(self,kind,**data):
         event=dict(type=kind,**data)
@@ -291,10 +291,13 @@ class Session:
                     self.sock.send(resent); self.pending[seq]=(packet,now,retries+1,msg)
                 with self.lock:
                     controls=self.controls if now<self.controls_until else 0
-                    heading=self.heading; view=self.view
+                    heading=self.heading; view=self.view; running=self.running; flying=self.flying
+                if self.arrived and running!=self.sent_running:
+                    self.send(udp.SET_ALWAYS_RUN,udp.always_run(self.agent,self.session,running),True); self.sent_running=running
+                controls=udp.movement_flags(controls,flying)
                 if self.arrived and view:self.neighbors.tick(now,view,heading)
                 changed=controls!=self.sent_controls or abs(math.sin((heading-self.sent_heading)/2.))>1e-5
-                if self.handshake and (changed or self.followup or now-self.last_update>=(.15 if controls else 1.)):
+                if self.handshake and (changed or self.followup or now-self.last_update>=(.08 if controls&63 else 1.)):
                     self.send(udp.AGENT_UPDATE,udp.agent_update(self.agent,self.session,self.position,controls,heading,view),zero=True)
                     self.last_update=now; self.sent_controls=controls; self.sent_heading=heading; self.followup=changed
                 if self.handshake and self.cache_misses and now-self.last_cache>=.15 and len(self.pending)<64:
@@ -442,12 +445,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             try:
                 n=int(self.headers.get('Content-Length','0'))
                 if not 0<n<=1024 or self.headers.get_content_type()!='application/json': raise ValueError()
-                data=json.loads(self.rfile.read(n)); flags=data['flags']; serial=data['serial']; heading=data['heading']
-                if type(flags) is not int or flags<0 or flags&~63 or type(serial) is not int or not 0<=serial<=2**53-1 or type(heading) not in (int,float) or not math.isfinite(heading) or abs(heading)>100: raise ValueError()
+                data=json.loads(self.rfile.read(n)); flags=data['flags']; serial=data['serial']; heading=data['heading']; running=data.get('run',False); flying=data.get('fly',False)
+                if type(running) is not bool or type(flying) is not bool or type(flags) is not int or flags<0 or flags&~63 or type(serial) is not int or not 0<=serial<=2**53-1 or type(heading) not in (int,float) or not math.isfinite(heading) or abs(heading)>100: raise ValueError()
             except (ValueError,TypeError,KeyError,UnicodeError): self.reply(400,{'error':'Invalid controls.'}); return
             with session.lock:
                 if serial>session.control_serial:
-                    session.control_serial=serial; session.controls=flags; session.heading=heading; session.controls_until=time.monotonic()+.65
+                    session.control_serial=serial; session.controls=flags; session.running=running; session.flying=flying; session.heading=heading; session.controls_until=time.monotonic()+.65
             self.reply(200,{'ok':True}); return
         if self.path=='/api/view':
             session=self.authorized()

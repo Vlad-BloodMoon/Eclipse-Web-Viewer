@@ -142,7 +142,7 @@ class Tests(unittest.TestCase):
     def test_real_http_xmlrpc_udp_and_logout(self):
         agent,session=uuid.uuid4(),uuid.uuid4()
         sim=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);sim.bind(('127.0.0.1',0));sim.settimeout(.2)
-        simport=sim.getsockname()[1];neighbor=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);neighbor.bind(('127.0.0.1',0));neighbor.settimeout(.2);neighbor_port=neighbor.getsockname()[1];child_seen=set();child_seeded=threading.Event();seeded=threading.Event(); asset_id=uuid.uuid4(); child_asset=uuid.uuid4(); denied_asset=uuid.uuid4(); route_hits=[]; seen=set();control_updates=[];stop=threading.Event();errors=[]
+        simport=sim.getsockname()[1];neighbor=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);neighbor.bind(('127.0.0.1',0));neighbor.settimeout(.2);neighbor_port=neighbor.getsockname()[1];child_seen=set();child_seeded=threading.Event();seeded=threading.Event(); asset_id=uuid.uuid4(); child_asset=uuid.uuid4(); denied_asset=uuid.uuid4(); route_hits=[]; seen=set();control_updates=[];run_updates=[];stop=threading.Event();errors=[]
         # Separate HTTP server models OpenSimulator CAPS; scene updates
         # are withheld until the seed request arrives, as in recent OpenSim.
         image=io.BytesIO(); Image.new('RGB',(16,16),(220,190,130)).save(image,format='JPEG2000')
@@ -217,6 +217,8 @@ class Tests(unittest.TestCase):
                         send(addr,udp.OBJECT_CACHED,b'\x00'*10+b'\x01'+struct.pack('<III',7,2,0),True)
                     elif msg==udp.AGENT_UPDATE:
                         control_updates.append(struct.unpack_from('<I',body,len(body)-5)[0])
+                    elif msg==udp.SET_ALWAYS_RUN:
+                        self.assertEqual(body[:32],agent.bytes+session.bytes);run_updates.append(body[32])
                     elif msg==udp.REQUEST_OBJECTS:
                         assert body==udp.request_objects(agent,session,[7])
                     elif msg==udp.CHAT_FROM_VIEWER:
@@ -365,11 +367,22 @@ class Tests(unittest.TestCase):
                 self.assertEqual(call('POST','/api/controls',{'flags':64,'serial':0,'heading':0},token=token)[0],400)
                 self.assertEqual(call('POST','/api/controls',{'flags':5,'serial':1,'heading':0},token=token)[0],200)
                 deadline=time.monotonic()+2
-                while time.monotonic()<deadline and 5 not in control_updates: time.sleep(.05)
-                self.assertIn(5,control_updates)
+                while time.monotonic()<deadline and (5|udp.CONTROL_FAST_AT|udp.CONTROL_FAST_LEFT) not in control_updates: time.sleep(.05)
+                self.assertIn(5|udp.CONTROL_FAST_AT|udp.CONTROL_FAST_LEFT,control_updates)
                 deadline=time.monotonic()+2
                 while time.monotonic()<deadline and (not control_updates or control_updates[-1]!=0): time.sleep(.05)
                 self.assertEqual(control_updates[-1],0)
+                self.assertEqual(call('POST','/api/controls',{'flags':16,'serial':2,'heading':0,'run':True,'fly':True},token=token)[0],200)
+                deadline=time.monotonic()+2
+                while time.monotonic()<deadline and (1 not in run_updates or (udp.CONTROL_FLY|udp.CONTROL_FAST_UP|16) not in control_updates):time.sleep(.03)
+                self.assertIn(1,run_updates);self.assertIn(udp.CONTROL_FLY|udp.CONTROL_FAST_UP|16,control_updates)
+                deadline=time.monotonic()+2
+                while time.monotonic()<deadline and control_updates[-1]!=udp.CONTROL_FLY:time.sleep(.03)
+                self.assertEqual(control_updates[-1],udp.CONTROL_FLY)
+                self.assertEqual(call('POST','/api/controls',{'flags':0,'serial':3,'heading':0,'run':False,'fly':False},token=token)[0],200)
+                deadline=time.monotonic()+2
+                while time.monotonic()<deadline and (run_updates[-1]!=0 or control_updates[-1]!=0):time.sleep(.03)
+                self.assertEqual(run_updates[-1],0);self.assertEqual(control_updates[-1],0)
                 self.assertEqual(call('POST','/api/chat',{'message':'Hello'},token=token)[0],200)
                 deadline=time.monotonic()+3
                 while time.monotonic()<deadline and (udp.CHAT_FROM_VIEWER not in seen or udp.REQUEST_OBJECTS not in seen): time.sleep(.05)

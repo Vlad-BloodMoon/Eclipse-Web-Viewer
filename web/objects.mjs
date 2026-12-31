@@ -43,9 +43,11 @@ export function decodeExtraParams(data){
 }
 function shape(r,compressed){const path=r.u8(),profile=compressed?null:r.u8(),begin=r.u16(),end=r.u16(),args=Array.from(r.take(11)),p=compressed?r.u8():profile;return {path,profile:p,begin,end,args,profileBegin:r.u16(),profileEnd:r.u16(),hollow:r.u16()};}
 const hex=bytes=>Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
-function full(r){const id=r.u32(),state=r.u8(),uuid=hex(r.take(16));r.take(4);const pcode=r.u8();r.take(2);const scale=r.vec(),motion=new Reader(r.bin(1));let pos,rot;const size=motion.b.length;
+function full(r,poseOnly=false){const id=r.u32(),state=r.u8(),uuid=hex(r.take(16));r.take(4);const pcode=r.u8();r.take(2);const scale=r.vec(),motion=new Reader(r.bin(1));let pos,rot;const size=motion.b.length;
   if([60,76,124,140].includes(size)){if(size===76||size===140)motion.take(16);pos=motion.vec();motion.take(24);rot=quat(motion.vec());}
-  const parent=r.u32();r.u32();const form=shape(r,false),te=r.bin(2);r.bin(1);r.bin(2);r.bin(2);r.bin(1);r.take(4);r.bin(1);r.bin(1);const params=decodeExtraParams(r.bin(1));r.take(32+4+1+4+1+12+12);
+  const parent=r.u32();r.u32();const form=shape(r,false),te=r.bin(2);r.bin(1);r.bin(2);r.bin(2);r.bin(1);r.take(4);r.bin(1);r.bin(1);const extra=r.bin(1);r.take(32+4+1+4+1+12+12);
+  if(poseOnly)return {id,uuid,pcode,pos,rot,parent};
+  const params=decodeExtraParams(extra);
   return {id,uuid,state,pcode,scale,pos,rot,parent,form,rgba:color(te),faces:textureFaces(te),te,...params};
 }
 function compressed(data){const r=new Reader(data),uuid=hex(r.take(16));const id=r.u32(),pcode=r.u8(),state=r.u8();r.take(6);const scale=r.vec(),pos=r.vec(),rot=quat(r.vec()),flags=r.u32();r.take(16);
@@ -59,6 +61,32 @@ function compressed(data){const r=new Reader(data),uuid=hex(r.take(16));const id
 function terse(data){const r=new Reader(data),id=r.u32();r.u8();if(r.u8())r.take(16);const pos=r.vec();r.take(12);const rot=normalize(Array.from({length:4},()=>r.u16()/65535*2-1));return {id,pos,rot};}
 const sameObject=(a,b)=>a&&a.uuid===b.uuid&&a.state===b.state&&a.pcode===b.pcode&&a.parent===b.parent&&a.sculpt===b.sculpt&&a.meshId===b.meshId&&a.sculptId===b.sculptId&&a.sculptType===b.sculptType&&JSON.stringify(a.renderMaterials)===JSON.stringify(b.renderMaterials)&&a.scale.every((v,i)=>v===b.scale[i])&&a.pos.every((v,i)=>Math.abs(v-b.pos[i])<.001)&&a.rot.every((v,i)=>Math.abs(v-b.rot[i])<.0001)&&JSON.stringify(a.form)===JSON.stringify(b.form)&&bytesEqual(a.te,b.te);
 const valid=v=>v?.every(n=>Number.isFinite(n)&&Math.abs(n)<100000);
+// A separate lightweight path for authoritative local avatar position.
+export class AgentPoseReader {
+ constructor(agent){this.agent=String(agent).replaceAll('-','').toLowerCase();this.id=null;this.parent=0;this.position=null;}
+ apply(msg,bytes){
+  const r=new Reader(bytes);let latest=null;
+  try{
+   if(msg===16){for(let n=r.u8();n;n--)if(r.u32()===this.id){this.id=null;this.position=null;}return null;}
+   if(msg!==12&&msg!==15)return null;
+   r.take(10);
+   for(let n=r.u8();n;n--){
+    let o;
+    if(msg===12){
+     o=full(r,true);
+     if(o.pcode!==47||o.uuid!==this.agent)continue;
+     this.id=o.id;this.parent=o.parent;
+    }else{
+     const blob=r.bin(1);r.bin(2);
+     if(blob.length<6||!blob[5]||new DataView(blob.buffer,blob.byteOffset,blob.byteLength).getUint32(0,true)!==this.id)continue;
+     o=terse(blob);
+    }
+    if(!this.parent&&valid(o.pos)){this.position=o.pos;latest=o.pos;}
+   }
+  }catch{/* malformed updates do not replace the last valid position */}
+  return latest;
+ }
+}
 export class ObjectStore {
   constructor(){this.items=new Map();this.errors=0;this.limit=15000;}
   apply(msg,bytes){const r=new Reader(bytes);let changed=false;try{
@@ -290,7 +318,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  for(const {o,t,priority,distance,geom:primitive} of order){
   const requested=new Map();
   const requestHere=(kind,id,priority)=>{const key=kind+id;if((requested.get(key)??Infinity)<=priority)return;requested.set(key,priority);request(kind,id,priority,o.regionKey);};
-  const av=o.pcode===47;if(av){avatars++;if(!markers||view?.firstPerson&&o.uuid===agent)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
+  const av=o.pcode===47;if(av){avatars++;if(!markers||(view?.firstPerson||view?.separateOwnMarker)&&o.uuid===agent)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
   let loaded=o.meshId?meshes.get(o.meshId):null;
   if(o.meshId)meshInstances++;
   if(o.meshId&&!loaded&&!meshes.has(o.meshId)){

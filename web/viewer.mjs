@@ -1,4 +1,4 @@
-import {cameraPose,normalizeHeading} from './navigation.mjs';
+import {cameraPose,normalizeHeading,PoseSmoother} from './navigation.mjs';
 import {waterVertices} from './world-water.mjs';
 import {ENV_BYTES,ENV_WGSL,skyWGSL,waterWGSL,localEnvironment,presetPhase,direction,packEnvironment} from './environment.mjs';
 import {litSurfaceWGSL,LIT_STRIDE,mapSlots,materialUniform} from './lit-materials.mjs';
@@ -182,22 +182,23 @@ async function start() {
   function setWater(w,h,y){rootWater={w,h,y};rebuildWater();}
   function setNeighborWater(key,metadata){neighborWater.set(key,metadata);rebuildWater();}
   function removeNeighborWater(key){if(neighborWater.delete(key))rebuildWater();}
-  let avatarHeading=0,avatarPosition=null,cameraMode='rear',cameraPitch=.32,cameraDistance=8;
+  const smoother=new PoseSmoother();let followPose=true;let avatarHeading=0,avatarPosition=null,cameraMode='rear',cameraPitch=.32,cameraDistance=8;
   const modeSelect=document.querySelector('#camera-mode');
   function setMode(mode){cameraMode=mode;modeSelect.value=mode;if(mode!=='free'&&avatarPosition){cameraPitch=mode==='first'?0:.32;applyAvatarCamera();}invalidate();}
-  function applyAvatarCamera(){if(avatarPosition&&cameraMode!=='free')Object.assign(camera,cameraPose(cameraMode,avatarPosition,avatarHeading,cameraPitch,cameraDistance));}
+  function applyAvatarCamera(){if(avatarPosition&&cameraMode!=='free')Object.assign(camera,cameraPose(cameraMode,smoother.current??avatarPosition,avatarHeading,cameraPitch,cameraDistance));}
   function turnAvatar(heading){avatarHeading=normalizeHeading(heading);if(liveHome)liveHome.yaw=avatarHeading-Math.PI/2;applyAvatarCamera();invalidate();}
   function focusPosition(pos,w,h,heading){
     avatarHeading=Number.isFinite(heading)?normalizeHeading(heading):0;
     avatarPosition=[pos[0]-(w-1)/2,pos[2],(h-1)/2-pos[1]];
-    liveHome=cameraPose('rear',avatarPosition,avatarHeading,.32,8);home=liveHome;
+    followPose=true;smoother.reset(avatarPosition);liveHome=cameraPose('rear',avatarPosition,avatarHeading,.32,8);home=liveHome;
     cameraDistance=8;setMode('rear');
   }
   function focusObject(pos,w,h){setMode('free');camera.target=[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]];camera.distance=18;invalidate();}
   function trackPosition(pos,w,h,follow){
     avatarPosition=[pos[0]-(w-1)/2,pos[2],(h-1)/2-pos[1]];
     liveHome=cameraPose('rear',avatarPosition,avatarHeading,.32,8);home=liveHome;
-    if(cameraMode!=='free'&&(follow||cameraMode==='first'||document.querySelector('#follow-avatar').checked)){applyAvatarCamera();invalidate();}
+    smoother.set(avatarPosition);
+    followPose=follow||cameraMode==='first'||document.querySelector('#follow-avatar').checked;invalidate();
   }
   function adjustCamera(dx,dy){
     if(avatarPosition&&cameraMode==='first'){turnAvatar(avatarHeading+dx);cameraPitch=Math.max(-1.45,Math.min(1.45,cameraPitch+dy));applyAvatarCamera();}
@@ -405,12 +406,27 @@ async function start() {
     const toSim=p=>[p[0]+(w-1)/2,(h-1)/2-p[2],p[1]];
     return {eye:toSim([target[0]+distance*dx,target[1]+distance*dy,target[2]+distance*dz]),anchor:toSim(target),at:[-dx,dz,-dy],far:Number(document.querySelector('#draw-distance').value),firstPerson:!!avatarPosition&&cameraMode==='first'};
   }
+  // Local diagnostic avatar marker follows the pose stream, not scene rebuilds.
+  const markerBase=[];
+  for(let i=0;i<8;i++)for(let j=0;j<12;j++){
+    const point=(a,b)=>{const t=Math.PI*a/8,p=2*Math.PI*b/12;return [.275*Math.sin(t)*Math.cos(p),.875*Math.cos(t),.275*Math.sin(t)*Math.sin(p)];};
+    markerBase.push(point(i,j),point(i+1,j),point(i+1,j+1),point(i,j),point(i+1,j+1),point(i,j+1));
+  }
+  const markerVertices=new Float32Array(markerBase.length*6);let markerBuffer=null;
+  function drawOwnMarker(pass){
+    if(!avatarPosition||cameraMode==='first'||!document.querySelector('#avatar-markers').checked)return;
+    const pos=smoother.current??avatarPosition;
+    for(let i=0;i<markerBase.length;i++){const p=markerBase[i];markerVertices.set([p[0]+pos[0],p[1]+pos[1],p[2]+pos[2],.91,.73,.38],i*6);}
+    if(!markerBuffer)markerBuffer=makeBuffer(markerVertices);else device.queue.writeBuffer(markerBuffer,0,markerVertices);
+    pass.setPipeline(pipeline);pass.setBindGroup(0,binding);pass.setVertexBuffer(0,markerBuffer);pass.draw(markerBase.length);
+  }
   function draw() {
     scheduled=false;
     if (!alive) return;
     if(framePending){frameRequested=true;return;}
     frameRequested=false;
     const now=performance.now(),delta=now-lastDraw;if(delta>0&&delta<1000)fps=fps?fps*.85+150/delta:1000/delta;else fps=0;lastDraw=now;
+    if(avatarPosition){const moving=smoother.step(now);if(cameraMode!=='free'&&(followPose||cameraMode==='first'||document.querySelector('#follow-avatar').checked))applyAvatarCamera();if(moving)frameRequested=true;}
     const dpr=Math.min(window.devicePixelRatio || 1,2)*Number(document.querySelector('#render-scale').value);
     const w=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientWidth*dpr)));
     const h=Math.min(device.limits.maxTextureDimension2D,Math.max(1,Math.round(canvas.clientHeight*dpr)));
@@ -450,6 +466,7 @@ async function start() {
       pass.setVertexBuffer(0,tile.buffer);pass.draw(tile.count);
     }
     if(batches.length)drawBatches(pass,batches);
+    drawOwnMarker(pass);
     if(waterBuffer&&waterCount&&document.querySelector('#water-visible').checked){pass.setPipeline(waterPipeline);pass.setBindGroup(0,binding);pass.setBindGroup(1,envBinding);pass.setBindGroup(2,environmentBind("water",normalView));pass.setVertexBuffer(0,waterBuffer);pass.draw(waterCount);}pass.end();
     const translucent=batches.filter(b=>b.buffer&&(b.hasAlpha||textureHasBlend(b.alphaMode)&&textures.get(b.textureId)?.alpha));
     if(translucent.length){

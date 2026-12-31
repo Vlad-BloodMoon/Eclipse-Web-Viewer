@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {movementIntent,controlFrame,cameraPose,TURN_LEFT,TURN_RIGHT} from '../web/navigation.mjs';
+import {PoseSmoother,movementIntent,controlFrame,cameraPose,TURN_LEFT,TURN_RIGHT} from '../web/navigation.mjs';
 assert.equal(movementIntent('ArrowRight'),TURN_RIGHT);
 assert.equal(movementIntent('d'),TURN_RIGHT);
 assert.equal(movementIntent('q'),TURN_LEFT);
@@ -21,3 +21,10 @@ for(const heading of [0,Math.PI/2,Math.PI,-Math.PI/2])for(const pitch of [-1.4,0
  near(e[0],10);near(e[1],20.65);near(e[2],30);
 }
 console.log('Navigation: rotate vs strafe, bounded rotation, rear/front/first person camera pose passed');
+
+assert.equal(movementIntent('PageUp'),16);assert.equal(movementIntent('PageDown'),32);
+const smooth=new PoseSmoother();smooth.reset([0,0,0]);smooth.set([2,0,0]);assert(smooth.step(16));assert(smooth.current[0]>0&&smooth.current[0]<2);
+for(let t=32;t<600;t+=16)smooth.step(t);
+assert(Math.abs(smooth.current[0]-2)<.005);
+smooth.set([100,0,0]);assert.deepEqual(smooth.current,[100,0,0]);
+console.log('Pose interpolation converges without extrapolation, resets on teleport');

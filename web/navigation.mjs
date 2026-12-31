@@ -4,7 +4,7 @@ export function movementIntent(key,shift=false){
  const k=key.toLowerCase();
  if(k==='arrowleft'||k==='a'||k==='q')return shift?4:TURN_LEFT;
  if(k==='arrowright'||k==='d')return shift?8:TURN_RIGHT;
- return ({arrowup:1,w:1,z:1,arrowdown:2,s:2,' ':16})[k]??0;
+ return ({arrowup:1,w:1,z:1,arrowdown:2,s:2,' ':16,pageup:16,pagedown:32})[k]??0;
 }
 export function normalizeHeading(angle){return Math.atan2(Math.sin(angle),Math.cos(angle));}
 export function controlFrame(heading,intents,seconds){
@@ -18,4 +18,19 @@ export function cameraPose(mode,position,heading,pitch=.32,distance=8,eyeHeight=
    return {yaw,pitch,distance:1,target:[eye[0]-Math.cos(pitch)*Math.sin(yaw),eye[1]-Math.sin(pitch),eye[2]-Math.cos(pitch)*Math.cos(yaw)]};
  }
  return {yaw,pitch,distance,target:[position[0],position[1]+1,position[2]]};
+}
+
+// Interpolate only between authoritative samples, never invent movement.
+export class PoseSmoother {
+ reset(pos){this.current=[...pos];this.target=[...pos];this.time=null;}
+ set(pos){if(!this.current||Math.hypot(...pos.map((v,i)=>v-this.current[i]))>12)this.reset(pos);else this.target=[...pos];}
+ step(now){
+  if(!this.current)return false;
+  const dt=this.time===null?16:Math.max(0,Math.min(100,now-this.time));this.time=now;
+  const distance=Math.hypot(...this.target.map((v,i)=>v-this.current[i]));
+  if(distance<.005){this.current=[...this.target];return false;}
+  const a=1-Math.exp(-dt/65);
+  this.current=this.current.map((v,i)=>v+(this.target[i]-v)*a);
+  return true;
+ }
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {ObjectStore,buildObjects,mapEntities} from '../web/objects.mjs';
+import {AgentPoseReader,ObjectStore,buildObjects,mapEntities} from '../web/objects.mjs';
 import {SceneEngine} from '../web/scene-engine.mjs';
 const u8=n=>Buffer.from([n]),u16=n=>{const b=Buffer.alloc(2);b.writeUInt16LE(n);return b;},u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;},vec=(...v)=>{const b=Buffer.alloc(4*v.length);v.forEach((n,i)=>b.writeFloatLE(n,i*4));return b;},cat=(...a)=>Buffer.concat(a),bin=(b,n)=>cat(n===1?u8(b.length):n===2?u16(b.length):u32(b.length),b);
 const head=cat(Buffer.alloc(10),u8(1));
@@ -80,3 +80,13 @@ console.log('Neighbor objects use separate local IDs, linksets and real world of
  assert(collectAssetDemand(store,options).some(r=>r.id===o.meshId));store.items.clear();buildTexturedObjects(store,256,256,options);assert.equal(cache.bytes,0);
  console.log('Face vertex cache: movement, texture transform, removal and early asset demand passed');
 }
+
+const ownPacket=full(42);ownPacket[25]=47;ownPacket.fill(0x12,5,21);
+const reader=new AgentPoseReader('12'.repeat(16));
+assert.deepEqual(reader.apply(12,cat(Buffer.alloc(10),u8(2),full(7),ownPacket)),[10,20,25]);
+const avatarTerse=id=>cat(u32(id),u8(0),u8(1),Buffer.alloc(16),vec(11,21,26),Buffer.alloc(12),u16(32768),u16(32768),u16(32768),u16(65535),Buffer.alloc(6));
+assert.equal(reader.apply(15,cat(head,bin(avatarTerse(7),1),u16(0))),null);
+assert.deepEqual(reader.apply(15,cat(head,bin(avatarTerse(42),1),u16(0))),[11,21,26]);
+assert.equal(reader.apply(15,cat(head,bin(terse,1),u16(0))),null);
+reader.apply(16,cat(u8(1),u32(42)));assert.equal(reader.position,null);
+console.log('Independent authoritative avatar pose: filtered full, terse and kill packets passed');

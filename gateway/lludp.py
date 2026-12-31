@@ -11,6 +11,20 @@ MOVEMENT_COMPLETE = ('low', 250)
 HANDSHAKE = ('low', 148)
 HANDSHAKE_REPLY = ('low', 149)
 THROTTLE = ('low', 81)
+SET_ALWAYS_RUN = ('low', 88)
+CONTROL_FLY = 0x2000
+CONTROL_FAST_AT, CONTROL_FAST_LEFT, CONTROL_FAST_UP = 0x400, 0x800, 0x1000
+
+def movement_flags(directions,flying=False):
+    flags=directions
+    if directions&3: flags|=CONTROL_FAST_AT
+    if directions&12: flags|=CONTROL_FAST_LEFT
+    if directions&48: flags|=CONTROL_FAST_UP
+    if flying: flags|=CONTROL_FLY
+    return flags
+
+def always_run(agent,session,enabled):
+    return agent.bytes+session.bytes+bytes([int(enabled)])
 LOGOUT = ('low', 252)
 LOGOUT_REPLY = ('low', 253)
 PACKET_ACK = ('low', 0xfffb)
@@ -148,4 +162,5 @@ def region_terrain(body,name_end):
     values=struct.unpack_from('<8f',body,p+64)
     if not all(math.isfinite(x) for x in values): return None
     return {'textures':ids,'start':list(values[:4]),'range':list(values[4:])}
+
 

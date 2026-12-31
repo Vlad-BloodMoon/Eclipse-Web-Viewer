@@ -1,10 +1,11 @@
+import {AgentPoseReader} from './objects.mjs';
 import {movementIntent,controlFrame} from './navigation.mjs';
 import {clearAssetCache} from './asset-cache.mjs';
 import {environmentAssets} from './environment.mjs';
 import {AssetLoader} from './assets.mjs';
 import {loadGridWelcome} from './grid-welcome.mjs';
 // Login only for an explicitly advertised same-origin HTTPS relay or loopback.
-export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-22'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
+export function relayCompatible(config,local=false){return config?.gateway==='world-alpha-23'&&(local||(config.publicRelay&&config.rawTextures&&!config.insecure));}
 export function parseAvatarName(value){
   const parts=String(value??'').trim().split(/\s+/);
   const first=parts.shift()??'',last=parts.join(' ');
@@ -63,7 +64,11 @@ export async function activateLive(core, callbacks) {
   let lastDiagnostics=0,lastUpgradeCheck=0;
   const neighborMeta=new Map();let neighborWorker=null,neighborBusy=false,neighborGeneration=0,lastNeighborBuild=0;
   let timer=0, worker=null, workerBusy=false,earlyDemandReceived=false, receivedObjects=0, uploadMs=0, objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
-  let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0,lastHeading=0,lastTurn=performance.now();const keys=new Map();
+  let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0,lastHeading=0,lastTurn=performance.now();const keys=new Map();let poseReader=null,running=false,flying=false,lastRunning=false,lastFlying=false;
+  const runButton=document.querySelector('#run-toggle'),flyButton=document.querySelector('#fly-toggle');
+  function modeUI(){runButton?.setAttribute('aria-pressed',String(running));flyButton?.setAttribute('aria-pressed',String(flying));}
+  function toggleMode(mode){if(!arrived)return;if(mode==='run')running=!running;else flying=!flying;modeUI();sendControls();}
+  runButton?.addEventListener('click',()=>toggleMode('run'));flyButton?.addEventListener('click',()=>toggleMode('fly'));
   function updateFlags(){flags=[...keys.values()].reduce((a,b)=>a|b,0);sendControls();}
   async function sendControls(){
     if(!session||!arrived||sending)return;
@@ -71,16 +76,16 @@ export async function activateLive(core, callbacks) {
     const frame=controlFrame(callbacks.heading(),flags,flags&192?Math.max(.035,dt):dt);
     if(flags&192)callbacks.turnAvatar(frame.heading);
     heading=frame.heading;const sent=frame.flags;
-    if(!sent&&!lastFlags&&Math.abs(heading-lastHeading)<1e-5)return;
-    const active=session,sentHeading=heading;sending=true;
-    try{await request('controls',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({flags:sent,heading:sentHeading,serial:++serial})});
-      if(session===active){lastFlags=sent;lastHeading=sentHeading;}}
+    if(!sent&&!lastFlags&&Math.abs(heading-lastHeading)<1e-5&&running===lastRunning&&flying===lastFlying)return;
+    const active=session,sentHeading=heading,sentRun=running,sentFly=flying;sending=true;
+    try{await request('controls',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({flags:sent,heading:sentHeading,serial:++serial,run:sentRun,fly:sentFly})});
+      if(session===active){lastFlags=sent;lastHeading=sentHeading;lastRunning=sentRun;lastFlying=sentFly;}}
     catch{if(session===active){keys.clear();flags=lastFlags=0;}}
-    finally{sending=false;if(session===active&&(flags&63)!==sent)sendControls();}
+    finally{sending=false;if(session===active&&((flags&63)!==sent||running!==sentRun||flying!==sentFly))setTimeout(sendControls,0);}
   }
   function stopControls(){keys.clear();flags=0;sendControls();}
-  controlTimer=setInterval(sendControls,180);
-  document.addEventListener('keydown',e=>{const key=e.key.toLowerCase(),intent=movementIntent(key,e.shiftKey);if(!arrived||!intent||e.ctrlKey||e.altKey||e.metaKey||/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)||!loginLayer.hidden)return;e.preventDefault();if(!keys.has('key-'+key)){keys.set('key-'+key,intent);updateFlags();}});
+  controlTimer=setInterval(sendControls,80);
+  document.addEventListener('keydown',e=>{const key=e.key.toLowerCase(),intent=movementIntent(key,e.shiftKey);if(arrived&&loginLayer.hidden&&!e.repeat&&!e.altKey&&!e.metaKey&&!/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)&&((key==='r'&&e.ctrlKey)||(key==='home'&&!e.ctrlKey))){e.preventDefault();toggleMode(key==='r'?'run':'fly');return;}if(!arrived||!intent||e.ctrlKey||e.altKey||e.metaKey||/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)||!loginLayer.hidden)return;e.preventDefault();if(!keys.has('key-'+key)){keys.set('key-'+key,intent);updateFlags();}});
   document.addEventListener('keyup',e=>{if(keys.delete('key-'+e.key.toLowerCase()))updateFlags();});
   for(const b of document.querySelectorAll('[data-move]')){const k='button:'+b.dataset.move;b.addEventListener('pointerdown',e=>{if(!arrived)return;e.preventDefault();b.setPointerCapture(e.pointerId);keys.set(k,Number(b.dataset.move));updateFlags();});for(const type of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(type,()=>{keys.delete(k);updateFlags();});}
   window.addEventListener('blur',stopControls);document.addEventListener('visibilitychange',()=>{if(document.hidden)stopControls();});
@@ -102,6 +107,7 @@ export async function activateLive(core, callbacks) {
     for(const {kind,id} of environmentAssets(callbacks.environmentSettings(),0,pos?.[2]??0))loader.request(kind,id,-9000);
   }
   function finish(message){
+    poseReader=null;running=flying=lastRunning=lastFlying=false;modeUI();
     clearTimeout(timer);regionEnvironment=null;callbacks.setEnvironment(null);callbacks.setDefaultEnvironment(null);
     neighborWorker?.terminate();neighborWorker=null;neighborMeta.clear();neighborBusy=false;
     loader?.stop();loader=null;worker?.terminate();worker=null;workerBusy=false;arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
@@ -144,7 +150,7 @@ export async function activateLive(core, callbacks) {
       if(data.type!=='scene')return;
       buildMs=data.buildMs;
       const own=data.items.find(o=>o.uuid===active.agent&&o.pcode===47);
-      if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}
+      if(own&&(!poseReader?.position||poseReader.parent))acceptPose(own.pos,active);
       callbacks.workspace.updateWorld({items:data.items,width:active.width,height:active.height,pos,agent:active.agent,region});
       if(!earlyDemandReceived)loader?.beginFrame();earlyDemandReceived=false;requestEnvironmentAssets();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
       for(const meta of neighborMeta.values())for(const id of meta.terrain?.textures??[])loader?.request('texture',id,128,meta.regionKey);
@@ -156,6 +162,10 @@ export async function activateLive(core, callbacks) {
       const start=performance.now();callbacks.uploadObjects(data.result);uploadMs=Math.round(performance.now()-start);
     };
     instance.onerror=()=>{if(worker===instance){instance.terminate();worker=null;workerBusy=false;status.textContent='Scene worker failed. Reconnect to retry.';}};
+  }
+  function acceptPose(position,active){
+    if(!arrived||!position)return;pos=position;
+    if(!ownPosition||position.some((v,i)=>Math.abs(v-ownPosition[i])>.005)){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}
   }
   async function poll(){
     if(!session || polling)return;
@@ -178,7 +188,7 @@ export async function activateLive(core, callbacks) {
         else if(event.type==='environment'){regionEnvironment=event.settings;regionEnvironmentStart=performance.now();callbacks.setEnvironment(event.settings);requestEnvironmentAssets();objectDirty=true;}
         else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);heading=lastHeading=callbacks.heading();lastTurn=performance.now();document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}
-        else if(event.type==='objects'||event.type==='neighbor-objects'){objectEvents.push(event);}
+        else if(event.type==='objects'||event.type==='neighbor-objects'){objectEvents.push(event);if(event.type==='objects'&&poseReader&&[12,15,16].includes(event.messageId)){const position=poseReader.apply(event.messageId,Uint8Array.from(atob(event.data),c=>c.charCodeAt(0)));if(position)acceptPose(position,active);}}
         else if(event.type==='neighbor-region'){
           const meta={...event,generation:++neighborGeneration};neighborMeta.set(event.regionKey,meta);callbacks.setNeighborWater?.(event.regionKey,meta);
           objectEvents.push(event);terrainEvents.push(meta);objectDirty=true;
@@ -225,7 +235,7 @@ export async function activateLive(core, callbacks) {
       const sceneInterval=loading?Math.max(160,Math.min(1500,2*(buildMs+uploadMs))):750;
       if(worker&&!workerBusy&&arrived&&(performance.now()-lastObjects>sceneInterval||result.closed)){
         const force=objectDirty;objectDirty=false;lastObjects=performance.now();workerBusy=true;
-        worker.postMessage({type:'build',force,earlyDemand:true,options:{width:active.width,height:active.height,bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view,limit:Number(document.querySelector('#geometry-quality').value)}});
+        worker.postMessage({type:'build',force,earlyDemand:true,options:{width:active.width,height:active.height,bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view:{...view,separateOwnMarker:true},limit:Number(document.querySelector('#geometry-quality').value)}});
       }
       if(loader&&performance.now()-lastDiagnostics>500){
         lastDiagnostics=performance.now();
@@ -249,7 +259,7 @@ export async function activateLive(core, callbacks) {
     callbacks.setOfflineControls(false);
     try {
       const result=await request('login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-      session=result;name=data.first+' '+data.last;pos=null;ownPosition=null;arrived=false;serial=0;lastFlags=flags=0;keys.clear();
+      session=result;poseReader=new AgentPoseReader(result.agent);running=flying=lastRunning=lastFlying=false;modeUI();name=data.first+' '+data.last;pos=null;ownPosition=null;arrived=false;serial=0;lastFlags=flags=0;keys.clear();
       if(!core.live_terrain_begin(result.width,result.height))throw Error('Unsupported region size.');
       startSceneWorker(result);objectDirty=true;lastObjects=0;chatLog.replaceChildren();drawn=false;dirty=false;lastBuild=0;region='Waiting for simulator';
       loader?.stop();terrainInfo=null;lastView=null;lastSentView=null;viewSending=false;lastViewAttempt=0;buildMs=0;capsState='Waiting for CAPS';loader=new AssetLoader(auth(),(kind,id)=>{if(kind==='mesh'||kind==='sculpt')deliverGeometry(worker,kind,id,loader.map(kind).get(id));else if(kind==='legacy'||kind==='pbr'){worker?.postMessage({type:'material',kind,id,material:loader.map(kind).get(id)});}},callbacks.setTexture,config.assetConcurrency,!!config.rawTextures,cacheSetting.checked?location.origin+'|'+config.loginUri+'|'+result.agent:null,{cacheMiB:Number(document.querySelector('#asset-cache-size').value),workers:Number(document.querySelector('#decode-workers').value),canAdmitTexture:callbacks.canAdmitTexture});

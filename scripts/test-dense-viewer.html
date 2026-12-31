@@ -92,6 +92,15 @@ try{
  key('keydown','ArrowRight',true);await sleep(450);key('keyup','ArrowRight',true);await sleep(250);
  nav=await stats();
  if(!nav.controls.some(c=>c.flags===8&&Math.abs(c.heading-turn.heading)<.001))throw Error('Shift-right did not strafe independently');
+ el('run-toggle').click();await sleep(250);
+ nav=await stats();if(!nav.controls.at(-1)?.run)throw Error('Run toggle not sent');
+ el('fly-toggle').click();await sleep(250);
+ key('keydown','PageUp');await sleep(350);key('keyup','PageUp');await sleep(250);
+ nav=await stats();if(!nav.controls.some(c=>c.flags===16&&c.fly&&c.run)||!nav.controls.at(-1)?.fly||nav.controls.at(-1)?.flags!==0)throw Error('Fly/ascend/hover protocol not sent');
+ key('keydown','PageDown');await sleep(250);key('keyup','PageDown');await sleep(250);
+ nav=await stats();if(!nav.controls.some(c=>c.flags===32&&c.fly))throw Error('Descend not sent');
+ el('fly-toggle').click();el('run-toggle').click();await sleep(250);
+ nav=await stats();if(nav.controls.at(-1)?.fly||nav.controls.at(-1)?.run)throw Error('Return to walking not sent');
  const mode=el('camera-mode');mode.value='first';mode.dispatchEvent(new Event('change'));
  let firstView=null;
  for(let i=0;i<30;i++){await sleep(200);const v=(await stats()).view;if(v?.firstPerson){firstView=v;break;}}
