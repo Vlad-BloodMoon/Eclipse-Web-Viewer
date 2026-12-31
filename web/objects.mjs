@@ -218,8 +218,9 @@ function sceneOrder(store,{position=null,view=null}={}){
    }
    const dot=view&&distance>0?(dx*view.at[0]+dy*view.at[1]+dz*view.at[2])/distance:1;
    const sizeWeight=Math.sqrt(Math.max(1,Math.min(16,Math.max(...o.scale)/2)));
-   const priority=Math.max(0,distance-radius)/sizeWeight+(dot<-.2?80:dot<.4?28:0);
-   const avatarDistance=position?Math.hypot(...t.pos.map((v,i)=>v-position[i])):distance;order.push({o,t,distance:Math.min(distance,avatarDistance),priority});
+   const geometryPriority=Math.max(0,distance-radius)/sizeWeight;
+   const priority=geometryPriority+(dot<-.2?80:dot<.4?28:0);
+   const avatarDistance=position?Math.hypot(...t.pos.map((v,i)=>v-position[i])):distance;order.push({o,t,distance:Math.min(distance,avatarDistance),priority,geometryPriority});
  }
  return {order,culled};
 }
@@ -271,14 +272,14 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  // Render actual mesh assets before tessellated sculpties or diagnostic boxes.
  // Reserve a useful share of the scene budget for ordinary prims/sculpts.
  for(const entry of order){const o=entry.o;entry.geom=!primCore&&o.pcode===9&&!o.state?geometry(o):null;entry.rank=o.pcode===47?0:o.meshId&&meshes.get(o.meshId)?1:entry.geom||(primCore&&o.form&&!o.sculpt)||o.sculptId&&sculpts.get(o.sculptId)?2:3;}
- order.sort((a,b)=>a.rank-b.rank||a.priority-b.priority);
+ order.sort((a,b)=>a.rank-b.rank||a.geometryPriority-b.geometryPriority);
  let meshTriangles=0,remainingMeshes=order.filter(e=>e.rank===1&&e.o.pcode===9&&!e.o.state).length;
  const meshBudget=Math.floor(limit*.55);
  const white={id:'',color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0,fullbright:false};
  for(const {o,t,priority,distance,geom:primitive} of order){
   const requested=new Map();
   const requestHere=(kind,id,priority)=>{const key=kind+id;if((requested.get(key)??Infinity)<=priority)return;requested.set(key,priority);request(kind,id,priority,o.regionKey);};
-  const av=o.pcode===47;if(av){avatars++;if(!markers)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
+  const av=o.pcode===47;if(av){avatars++;if(!markers||view?.firstPerson&&o.uuid===agent)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
   let loaded=o.meshId?meshes.get(o.meshId):null;
   if(o.meshId)meshInstances++;
   if(o.meshId&&!loaded&&!meshes.has(o.meshId)){

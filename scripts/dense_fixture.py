@@ -50,7 +50,7 @@ def events():
 class DenseFixture:
     def __init__(self):
         self.events=events();self.mesh=make_mesh();self.texture=make_texture();self.large=make_texture(1024) if WELCOME else None;self.sculpt=make_texture(128) if WELCOME else None
-        self.lock=threading.Lock();self.sent=False;self.closed=False;self.calls=0;self.logins=0;self.bytes=0;self.active=0;self.peak=0;self.first100mesh=0;self.finished=0
+        self.lock=threading.Lock();self.sent=False;self.closed=False;self.calls=0;self.logins=0;self.bytes=0;self.active=0;self.peak=0;self.first100mesh=0;self.finished=0;self.control_history=[];self.last_view=None
     def handle(self,handler,method):
         path=urllib.parse.urlsplit(handler.path).path
         if not path.startswith('/dist/api/'):return False
@@ -63,14 +63,19 @@ class DenseFixture:
                 half=len(raw)//2;handler.wfile.write(raw[:half]);handler.wfile.flush();time.sleep(.072);handler.wfile.write(raw[half:])
             else:handler.wfile.write(raw)
         if method=='POST':
-            n=int(handler.headers.get('Content-Length','0'));handler.rfile.read(n)
+            n=int(handler.headers.get('Content-Length','0'));body=handler.rfile.read(n)
             if route=='login':
                 with self.lock:self.sent=False;self.closed=False;self.logins+=1
                 reply(dict(key='local-fixture',width=256,height=256,agent='a'*32))
             elif route=='logout':
                 with self.lock:self.closed=True
                 reply({})
-            elif route in ('view','controls'):reply({})
+            elif route in ('view','controls'):
+                payload=json.loads(body)
+                with self.lock:
+                    if route=='controls':self.control_history=(self.control_history+[payload])[-32:]
+                    else:self.last_view=payload
+                reply({})
             else:reply({},404)
         elif route=='config':
             if WELCOME:time.sleep(.4)
@@ -82,7 +87,7 @@ class DenseFixture:
             if not result:time.sleep(.03)
             reply(dict(events=result,closed=closed,backlog=0,dropped=0,cacheMisses=0,assetMetrics=dict(downloads=calls,attempts=calls,downloadBytes=self.bytes)))
         elif route=='fixture-stats':
-            with self.lock:reply(dict(calls=self.calls,bytes=self.bytes,logins=self.logins,objects=N,meshes=MESHES,textures=TEXTURES,sculpts=SCULPTS,peak=self.peak,first100mesh=self.first100mesh))
+            with self.lock:reply(dict(calls=self.calls,bytes=self.bytes,logins=self.logins,objects=N,meshes=MESHES,textures=TEXTURES,sculpts=SCULPTS,peak=self.peak,first100mesh=self.first100mesh,controls=self.control_history,view=self.last_view))
         elif route.startswith('asset/'):
             parts=route.split('/')
             if len(parts)!=3 or parts[1] not in ('mesh','texture','sculpt'):reply({},404);return True

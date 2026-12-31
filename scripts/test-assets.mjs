@@ -413,3 +413,23 @@ console.log('Alpha 18: budget failures do not churn decoded assets; minimum real
  assert.equal(result.protectedSurfaceLod,1);assert.equal(result.lodReduced,0);
  console.log('Same-slot collapsed near surface protected from lowest LOD');
 }
+
+// Camera direction is a useful download hint, but must not change the mesh
+// selected for two stationary objects when only the direction changes.
+{
+ const s=new ObjectStore(),id='a'.repeat(32);
+ const low={...decoded,lod:'lowest_lod'};
+ const face=decoded.faces[0];
+ const highFace={...face,positions:new Float32Array([-.5,-.5,-.5,.5,-.5,-.5,-.5,.5,-.5,0,0,-.5]),uv:new Float32Array([0,0,1,0,0,1,.5,.5]),normals:new Float32Array([0,0,1,0,0,1,0,0,1,0,0,1]),indices:new Uint16Array([0,1,3,0,3,2])};
+ const mesh={...decoded,lod:'high_lod',triangles:2,faces:[highFace],alternatives:[low]};
+ const o=store.items.get(10);
+ s.items.set(10,{...o,meshId:id,pos:[108,100,25]});
+ s.items.set(11,{...o,id:11,meshId:id,pos:[92,100,25],faces:[{...o.faces[0],id:'b'.repeat(32)}]});
+ const eye=[100,100,25],opts={meshes:new Map([[id,mesh]]),position:eye,limit:6,completeScene:true};
+ const scene=at=>buildTexturedObjects(s,256,256,{...opts,view:{eye,at,far:64}});
+ const right=scene([1,0,0]),left=scene([-1,0,0]);
+ assert.equal(right.meshCount,2);assert.equal(right.lodReduced,1);
+ const sizes=x=>Object.fromEntries(x.batches.map(b=>[b.id,b.vertices.length]));
+ assert.deepEqual(sizes(right),sizes(left));
+ console.log('Rotating camera at fixed eye no longer swaps LOD budget between stationary meshes');
+}

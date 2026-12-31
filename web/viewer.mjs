@@ -1,3 +1,4 @@
+import {cameraPose,normalizeHeading} from './navigation.mjs';
 import {waterVertices} from './world-water.mjs';
 import {ENV_BYTES,ENV_WGSL,skyWGSL,waterWGSL,sampleEnvironment,packEnvironment} from './environment.mjs';
 import {litSurfaceWGSL,LIT_STRIDE,mapSlots,materialUniform} from './lit-materials.mjs';
@@ -171,9 +172,31 @@ async function start() {
   function setWater(w,h,y){rootWater={w,h,y};rebuildWater();}
   function setNeighborWater(key,metadata){neighborWater.set(key,metadata);rebuildWater();}
   function removeNeighborWater(key){if(neighborWater.delete(key))rebuildWater();}
-  function focusPosition(pos,w,h,heading){liveHome={distance:8,yaw:Number.isFinite(heading)?heading-Math.PI/2:.75,pitch:.32,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;initial();invalidate();}
-  function focusObject(pos,w,h){camera.target=[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]];camera.distance=18;invalidate();}
-  function trackPosition(pos,w,h,follow){liveHome={distance:8,yaw:liveHome?.yaw,pitch:.32,target:[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]]};home=liveHome;if(follow&&document.querySelector('#follow-avatar').checked){camera.target=[...liveHome.target];invalidate();}}
+  let avatarHeading=0,avatarPosition=null,cameraMode='rear',cameraPitch=.32,cameraDistance=8;
+  const modeSelect=document.querySelector('#camera-mode');
+  function setMode(mode){cameraMode=mode;modeSelect.value=mode;if(mode!=='free'&&avatarPosition){cameraPitch=mode==='first'?0:.32;applyAvatarCamera();}invalidate();}
+  function applyAvatarCamera(){if(avatarPosition&&cameraMode!=='free')Object.assign(camera,cameraPose(cameraMode,avatarPosition,avatarHeading,cameraPitch,cameraDistance));}
+  function turnAvatar(heading){avatarHeading=normalizeHeading(heading);if(liveHome)liveHome.yaw=avatarHeading-Math.PI/2;applyAvatarCamera();invalidate();}
+  function focusPosition(pos,w,h,heading){
+    avatarHeading=Number.isFinite(heading)?normalizeHeading(heading):0;
+    avatarPosition=[pos[0]-(w-1)/2,pos[2],(h-1)/2-pos[1]];
+    liveHome=cameraPose('rear',avatarPosition,avatarHeading,.32,8);home=liveHome;
+    cameraDistance=8;setMode('rear');
+  }
+  function focusObject(pos,w,h){setMode('free');camera.target=[pos[0]-(w-1)/2,pos[2]+1,(h-1)/2-pos[1]];camera.distance=18;invalidate();}
+  function trackPosition(pos,w,h,follow){
+    avatarPosition=[pos[0]-(w-1)/2,pos[2],(h-1)/2-pos[1]];
+    liveHome=cameraPose('rear',avatarPosition,avatarHeading,.32,8);home=liveHome;
+    if(cameraMode!=='free'&&(follow||cameraMode==='first'||document.querySelector('#follow-avatar').checked)){applyAvatarCamera();invalidate();}
+  }
+  function adjustCamera(dx,dy){
+    if(avatarPosition&&cameraMode==='first'){turnAvatar(avatarHeading+dx);cameraPitch=Math.max(-1.45,Math.min(1.45,cameraPitch+dy));applyAvatarCamera();}
+    else if(avatarPosition&&cameraMode!=='free'&&dx===0){cameraPitch=Math.max(-1.45,Math.min(1.45,cameraPitch+dy));applyAvatarCamera();}
+    else {if(avatarPosition&&cameraMode!=='free')setMode('free');camera.yaw+=dx;camera.pitch=Math.max(-1.45,Math.min(1.45,camera.pitch+dy));}
+    invalidate();
+  }
+  function zoomCamera(factor){if(avatarPosition&&cameraMode==='first')return;if(avatarPosition&&cameraMode!=='free'){cameraDistance=Math.max(2,Math.min(span*6,cameraDistance*factor));applyAvatarCamera();}else camera.distance=Math.max(3,Math.min(span*6,camera.distance*factor));invalidate();}
+  modeSelect.addEventListener('change',()=>setMode(modeSelect.value));
   const input=document.querySelector('#file');
   const widthInput=document.querySelector('#region-width');
   const sampleButton=document.querySelector('#sample');
@@ -185,14 +208,14 @@ async function start() {
     buffer=next; count=data.count;
     span=Math.max(data.width,data.height,data.max-data.min);
     home=liveHome||{distance:span*1.65,target:[0,(data.min+data.max)/2,0]};
-    if(reframe)initial();
+    if(reframe){if(liveHome)applyAvatarCamera();else initial();}
     document.querySelector('#source').textContent=source;
     document.querySelector('#region').textContent=data.width+' × '+data.height+' m';
     document.querySelector('#geometry').textContent=(count/3).toLocaleString()+' triangles · Rust/WASM';
     document.querySelector('#elevation').textContent=data.min.toFixed(1)+' to '+data.max.toFixed(1)+' m';
   }
   function showFixture() {
-    clearAssets();liveHome=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
+    clearAssets();liveHome=null;avatarPosition=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
     if (!core.scene_load_fixture()) throw Error('Protocol fixture decode failed.');
     uploadScene('Synthetic LayerData protocol fixture');
     status.textContent='Terrain decoded in the browser. Open an R32 file to view your own region.';
@@ -357,7 +380,7 @@ async function start() {
     const {yaw,pitch,distance,target}=camera;
     const dx=Math.cos(pitch)*Math.sin(yaw),dy=Math.sin(pitch),dz=Math.cos(pitch)*Math.cos(yaw);
     const toSim=p=>[p[0]+(w-1)/2,(h-1)/2-p[2],p[1]];
-    return {eye:toSim([target[0]+distance*dx,target[1]+distance*dy,target[2]+distance*dz]),anchor:toSim(target),at:[-dx,dz,-dy],far:Number(document.querySelector('#draw-distance').value)};
+    return {eye:toSim([target[0]+distance*dx,target[1]+distance*dy,target[2]+distance*dz]),anchor:toSim(target),at:[-dx,dz,-dy],far:Number(document.querySelector('#draw-distance').value),firstPerson:!!avatarPosition&&cameraMode==='first'};
   }
   function draw() {
     scheduled=false;
@@ -419,19 +442,23 @@ async function start() {
   new ResizeObserver(invalidate).observe(canvas);
   let pointer=null;
   canvas.addEventListener('pointerdown', e=>{if(pointer!==null)return;pointer=e.pointerId;canvas.setPointerCapture(pointer);canvas.focus();});
-  canvas.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;const speed=Number(document.querySelector('#camera-sensitivity').value)/1000;camera.yaw-=e.movementX*speed;camera.pitch=Math.max(0.1,Math.min(1.45,camera.pitch+e.movementY*speed));invalidate();});
+  canvas.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;const speed=Number(document.querySelector('#camera-sensitivity').value)/1000;adjustCamera(-e.movementX*speed,e.movementY*speed);});
   for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,e=>{if(pointer===e.pointerId)pointer=null;});
-  canvas.addEventListener('wheel',e=>{e.preventDefault();camera.distance=Math.max(3,Math.min(span*6,camera.distance*Math.exp(e.deltaY*0.001)));invalidate();},{passive:false});
-  canvas.addEventListener('keydown',e=>{const step=Math.max(0.4,camera.distance*0.025);const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
+  canvas.addEventListener('wheel',e=>{e.preventDefault();zoomCamera(Math.exp(e.deltaY*0.001));},{passive:false});
+  canvas.addEventListener('keydown',e=>{if(avatarPosition)return;const step=Math.max(0.4,camera.distance*0.025);const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
   document.querySelector('#water-visible').addEventListener('change',invalidate);
-  document.querySelector('#overview').addEventListener('click',()=>{camera.target=[0,20,0];camera.distance=span*1.5;invalidate();});
+  document.querySelector('#overview').addEventListener('click',()=>{if(avatarPosition)setMode('free');camera.target=[0,20,0];camera.distance=span*1.5;invalidate();});
   for(const id of ['render-scale','draw-distance','geometry-quality','camera-sensitivity','water-visible','bounds-visible','avatar-markers','follow-avatar','texture-memory','asset-cache-size','decode-workers','environment-mode','environment-rate']){
     const el=document.getElementById(id),isCheck=el.type==='checkbox',key='eclipse.graphics.'+id;
     try{const saved=localStorage.getItem(key);if(saved!==null){if(isCheck)el.checked=saved==='true';else if(el.tagName==='SELECT'){if([...el.options].some(o=>o.value===saved))el.value=saved;}else el.value=saved;}}catch{}
     el.addEventListener('change',()=>{try{localStorage.setItem(key,isCheck?String(el.checked):el.value);}catch{}invalidate();});
   }
-  const workspace=initWorkspace({focusObject,moveCamera(action){if(action==='left')camera.yaw-=.15;else if(action==='right')camera.yaw+=.15;else if(action==='up')camera.pitch=Math.min(1.45,camera.pitch+.15);else if(action==='in')camera.distance=Math.max(3,camera.distance*.8);else if(action==='out')camera.distance=Math.min(span*6,camera.distance*1.25);invalidate();}});
-  reset.addEventListener('click',()=>{initial();invalidate();});
+  const workspace=initWorkspace({focusObject,moveCamera(action){
+    if(action==='left')adjustCamera(-.15,0);else if(action==='right')adjustCamera(.15,0);
+    else if(action==='up')adjustCamera(0,-.15);else if(action==='down')adjustCamera(0,.15);
+    else if(action==='in')zoomCamera(.8);else if(action==='out')zoomCamera(1.25);
+  }});
+  reset.addEventListener('click',()=>{if(avatarPosition)setMode('rear');else initial();invalidate();});
   document.querySelector('#gpu').textContent='WebGPU · local GPU';
   input.disabled=false;
   sampleButton.disabled=false;
@@ -444,7 +471,7 @@ async function start() {
       status.textContent='Decoding local terrain…';
       const bytes=await file.arrayBuffer();
       if(!alive)return;
-      clearAssets();liveHome=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
+      clearAssets();liveHome=null;avatarPosition=null;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;document.querySelector('#objects').textContent='Offline';
       loadTerrain(core,bytes,width,height);
       uploadScene(file.name);
       status.textContent='Local R32 terrain loaded. No file was uploaded.';
@@ -454,7 +481,7 @@ async function start() {
   });
   sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
-  const liveReady=await activateLive(core,{viewState,uploadScene,uploadObjects,uploadNeighborTerrain,removeNeighborTerrain,setWater,setNeighborWater,removeNeighborWater,setEnvironment,setTexture,setTextureDemand,canAdmitTexture,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>Math.atan2(Math.cos(camera.yaw),-Math.sin(camera.yaw)),invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
+  const liveReady=await activateLive(core,{viewState,uploadScene,uploadObjects,uploadNeighborTerrain,removeNeighborTerrain,setWater,setNeighborWater,removeNeighborWater,setEnvironment,setTexture,setTextureDemand,canAdmitTexture,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>avatarHeading,turnAvatar,invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;avatarPosition=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
   if(!liveReady)showFixture();
   invalidate();
   document.querySelector('#boot-layer').hidden=true;

@@ -145,7 +145,7 @@ class Session:
         self.seq=0; self.pending={}; self.seen=collections.OrderedDict()
         self.started=time.monotonic(); self.last_rx=self.started; self.last_update=0.
         self.chat=collections.deque(maxlen=8); self.cache_misses=collections.OrderedDict(); self.last_cache=0.; self.last_chat=0.
-        self.controls=0; self.controls_until=0.; self.heading=0.; self.control_serial=-1; self.sent_controls=0; self.followup=False; self.arrived=False
+        self.controls=0; self.controls_until=0.; self.heading=0.; self.control_serial=-1; self.sent_controls=0; self.sent_heading=0.; self.followup=False; self.arrived=False
         self.water_level=None; self.view=None; self.handshake=False; self.movement=False; self.position=(self.width/2.,self.height/2.,25.)
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1024*1024); self.sock.connect(self.address); self.sock.settimeout(.1)
@@ -289,10 +289,10 @@ class Session:
                     controls=self.controls if now<self.controls_until else 0
                     heading=self.heading; view=self.view
                 if self.arrived and view:self.neighbors.tick(now,view,heading)
-                changed=controls!=self.sent_controls
+                changed=controls!=self.sent_controls or abs(math.sin((heading-self.sent_heading)/2.))>1e-5
                 if self.handshake and (changed or self.followup or now-self.last_update>=(.15 if controls else 1.)):
                     self.send(udp.AGENT_UPDATE,udp.agent_update(self.agent,self.session,self.position,controls,heading,view),zero=True)
-                    self.last_update=now; self.sent_controls=controls; self.followup=changed
+                    self.last_update=now; self.sent_controls=controls; self.sent_heading=heading; self.followup=changed
                 if self.handshake and self.cache_misses and now-self.last_cache>=.15 and len(self.pending)<64:
                     ids=[self.cache_misses.popitem(last=False)[0] for _ in range(min(96,len(self.cache_misses)))]
                     self.send(udp.REQUEST_OBJECTS,udp.request_objects(self.agent,self.session,ids),True,True)

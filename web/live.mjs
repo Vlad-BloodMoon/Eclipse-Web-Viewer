@@ -1,3 +1,4 @@
+import {movementIntent,controlFrame} from './navigation.mjs';
 import {clearAssetCache} from './asset-cache.mjs';
 import {environmentAssets} from './environment.mjs';
 import {AssetLoader} from './assets.mjs';
@@ -62,15 +63,26 @@ export async function activateLive(core, callbacks) {
   let lastDiagnostics=0,lastUpgradeCheck=0;
   const neighborMeta=new Map();let neighborWorker=null,neighborBusy=false,neighborGeneration=0,lastNeighborBuild=0;
   let timer=0, worker=null, workerBusy=false,earlyDemandReceived=false, receivedObjects=0, uploadMs=0, objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
-  let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0;const keys=new Set();
-  const keyFlags={w:1,z:1,s:2,a:4,q:4,d:8,' ':16};
-  function updateFlags(){flags=[...keys].reduce((a,b)=>a|Number(b.split(':').at(-1)),0);sendControls();}
-  async function sendControls(){if(!session||!arrived||sending||(!flags&&!lastFlags))return;const active=session;const sent=flags;if(sent)heading=callbacks.heading();sending=true;try{await request('controls',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({flags:sent,heading,serial:++serial})});if(session===active)lastFlags=sent;}catch{if(session===active){keys.clear();flags=lastFlags=0;}}finally{sending=false;if(session===active&&flags!==sent)sendControls();}}
+  let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0,lastHeading=0,lastTurn=performance.now();const keys=new Map();
+  function updateFlags(){flags=[...keys.values()].reduce((a,b)=>a|b,0);sendControls();}
+  async function sendControls(){
+    if(!session||!arrived||sending)return;
+    const now=performance.now(),dt=(now-lastTurn)/1000;lastTurn=now;
+    const frame=controlFrame(callbacks.heading(),flags,flags&192?Math.max(.035,dt):dt);
+    if(flags&192)callbacks.turnAvatar(frame.heading);
+    heading=frame.heading;const sent=frame.flags;
+    if(!sent&&!lastFlags&&Math.abs(heading-lastHeading)<1e-5)return;
+    const active=session,sentHeading=heading;sending=true;
+    try{await request('controls',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({flags:sent,heading:sentHeading,serial:++serial})});
+      if(session===active){lastFlags=sent;lastHeading=sentHeading;}}
+    catch{if(session===active){keys.clear();flags=lastFlags=0;}}
+    finally{sending=false;if(session===active&&(flags&63)!==sent)sendControls();}
+  }
   function stopControls(){keys.clear();flags=0;sendControls();}
   controlTimer=setInterval(sendControls,180);
-  document.addEventListener('keydown',e=>{const key=e.key.toLowerCase();if(!arrived||!(key in keyFlags)||e.ctrlKey||e.altKey||e.metaKey||/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)||!loginLayer.hidden)return;e.preventDefault();keys.add('key-'+key+':'+keyFlags[key]);updateFlags();});
-  document.addEventListener('keyup',e=>{const key=e.key.toLowerCase();if(key in keyFlags){keys.delete('key-'+key+':'+keyFlags[key]);updateFlags();}});
-  for(const b of document.querySelectorAll('[data-move]')){const k='button:'+b.dataset.move;b.addEventListener('pointerdown',e=>{if(!arrived)return;e.preventDefault();b.setPointerCapture(e.pointerId);keys.add(k);updateFlags();});for(const type of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(type,()=>{keys.delete(k);updateFlags();});}
+  document.addEventListener('keydown',e=>{const key=e.key.toLowerCase(),intent=movementIntent(key,e.shiftKey);if(!arrived||!intent||e.ctrlKey||e.altKey||e.metaKey||/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)||!loginLayer.hidden)return;e.preventDefault();if(!keys.has('key-'+key)){keys.set('key-'+key,intent);updateFlags();}});
+  document.addEventListener('keyup',e=>{if(keys.delete('key-'+e.key.toLowerCase()))updateFlags();});
+  for(const b of document.querySelectorAll('[data-move]')){const k='button:'+b.dataset.move;b.addEventListener('pointerdown',e=>{if(!arrived)return;e.preventDefault();b.setPointerCapture(e.pointerId);keys.set(k,Number(b.dataset.move));updateFlags();});for(const type of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(type,()=>{keys.delete(k);updateFlags();});}
   window.addEventListener('blur',stopControls);document.addEventListener('visibilitychange',()=>{if(document.hidden)stopControls();});
   const chatInput=document.querySelector('#chat-message'), chatSend=document.querySelector('#chat-send'), chatLog=document.querySelector('#chat-log'), chatState=document.querySelector('#chat-state'), bounds=document.querySelector('#bounds-visible');
   function chatLine(name,message){const line=document.createElement('p');line.textContent=name+': '+message;chatLog.append(line);while(chatLog.children.length>200)chatLog.firstElementChild.remove();chatLog.scrollTop=chatLog.scrollHeight;}
@@ -162,7 +174,7 @@ export async function activateLive(core, callbacks) {
         } else if(event.type==='region-water'){callbacks.setWater(active.width,active.height,event.water);}
         else if(event.type==='caps'){capsState=event.ready?'CAPS ready: '+(event.names.join(', ')||'no asset services advertised'):event.message;document.querySelector('#asset-status').textContent=capsState;if(!event.ready)document.querySelector('#object-summary').textContent='CAPS unavailable — see World info';if(event.ready&&loader){loader.ready=true;for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);objectDirty=true;}}
         else if(event.type==='environment'){regionEnvironment=event.settings;regionEnvironmentStart=performance.now();callbacks.setEnvironment(event.settings);requestEnvironmentAssets();objectDirty=true;}
-        else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
+        else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);heading=lastHeading=callbacks.heading();lastTurn=performance.now();document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}
         else if(event.type==='objects'||event.type==='neighbor-objects'){objectEvents.push(event);}
         else if(event.type==='neighbor-region'){
@@ -195,7 +207,7 @@ export async function activateLive(core, callbacks) {
       }
       document.querySelector('#terrain-progress-view').textContent=progress.textContent;
       const view=arrived?callbacks.viewState(active.width,active.height):null;
-      if(view&&(!lastView||view.far!==lastView.far||Math.hypot(...view.eye.map((x,i)=>x-lastView.eye[i]))>2||view.at.reduce((sum,x,i)=>sum+x*lastView.at[i],0)<.985)){
+      if(view&&(!lastView||view.firstPerson!==lastView.firstPerson||view.far!==lastView.far||Math.hypot(...view.eye.map((x,i)=>x-lastView.eye[i]))>2||view.at.reduce((sum,x,i)=>sum+x*lastView.at[i],0)<.985)){
         lastView=view;objectDirty=true;
       }
       if(view&&!viewSending&&(performance.now()-lastViewAttempt>1000)&&(!lastSentView||lastSentView!==lastView||performance.now()-lastViewAttempt>5000)){

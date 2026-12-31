@@ -84,6 +84,24 @@ try{
  await sleep(1200);
  const warm=await run();
  if(warm.requests!==0)throw Error('Warm scene re-requested assets: '+JSON.stringify(warm));
+ // Browser keyboard input must turn the body without sending strafe flags.
+ const key=(type,name,shiftKey=false)=>document.dispatchEvent(new KeyboardEvent(type,{key:name,shiftKey,bubbles:true}));
+ key('keydown','ArrowRight');await sleep(650);key('keyup','ArrowRight');await sleep(250);
+ let nav=await stats(),turn=nav.controls.at(-1);
+ if(!turn||turn.flags!==0||turn.heading>=-.2)throw Error('Right key did not rotate avatar '+JSON.stringify(nav.controls));
+ key('keydown','ArrowRight',true);await sleep(450);key('keyup','ArrowRight',true);await sleep(250);
+ nav=await stats();
+ if(!nav.controls.some(c=>c.flags===8&&Math.abs(c.heading-turn.heading)<.001))throw Error('Shift-right did not strafe independently');
+ const mode=el('camera-mode');mode.value='first';mode.dispatchEvent(new Event('change'));
+ let firstView=null;
+ for(let i=0;i<30;i++){await sleep(200);const v=(await stats()).view;if(v?.firstPerson){firstView=v;break;}}
+ if(!firstView||Math.abs(firstView.eye[2]-26.65)>.1)throw Error('First person view not sent at eye height '+JSON.stringify(firstView));
+ document.querySelector('[data-camera="up"]').click();
+ document.querySelector('[data-camera="up"]').click();
+ let upView=null;
+ for(let i=0;i<30;i++){await sleep(200);const v=(await stats()).view;if(v?.at?.[2]>.1){upView=v;break;}}
+ if(!upView)throw Error('Camera cannot look above horizon');
+
  result={ok:true,message:'Dense actual viewer with mock gateway, real GPU submits/readback, mesh-heavy region and distinct assets: '+JSON.stringify({cold,warm})};
 }catch(e){result={ok:false,message:String(e.stack??e)};}
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
