@@ -207,6 +207,9 @@ class Tests(unittest.TestCase):
                         fixture=patch_fixture()
                         send(addr,udp.LAYER_DATA,bytes([76])+struct.pack('<H',len(fixture))+fixture,True)
                         send(addr,('high',12),b'world fixture',True)
+                        name=b'Mock Region\0'
+                        handshake=struct.pack('<IBB',0,13,len(name))+name+uuid.uuid4().bytes+b'\0'+struct.pack('<f',18.)
+                        send(addr,udp.HANDSHAKE,handshake,True,True)
                         send(addr,udp.OBJECT_CACHED,b'\x00'*10+b'\x01'+struct.pack('<III',7,2,0),True)
                     elif msg==udp.AGENT_UPDATE:
                         control_updates.append(struct.unpack_from('<I',body,len(body)-5)[0])
@@ -241,6 +244,9 @@ class Tests(unittest.TestCase):
                         fixture=patch_fixture()
                         send(addr,udp.LAYER_DATA,bytes([76])+struct.pack('<H',len(fixture))+fixture,True)
                         send(addr,('high',12),b'neighbor fixture',True)
+                        name=b'Neighbor Region\0'
+                        handshake=struct.pack('<IBB',0,13,len(name))+name+uuid.uuid4().bytes+b'\0'+struct.pack('<f',31.)
+                        send(addr,udp.HANDSHAKE,handshake,True)
                         # Must not update root avatar position.
                         send(addr,udp.MOVEMENT_COMPLETE,agent.bytes+session.bytes+struct.pack('<3f',999.,999.,999.),True)
                     elif msg==udp.AGENT_UPDATE:
@@ -278,10 +284,11 @@ class Tests(unittest.TestCase):
                 deadline=time.monotonic()+5;events=[]
                 while time.monotonic()<deadline:
                     _,response=call('GET','/api/events',token=token);events+=response['events']
-                    if any(e['type']=='terrain' for e in events) and any(e['type']=='status' and 'movement confirmed' in e['message'] for e in events): break
+                    if any(e['type']=='terrain' for e in events) and any(e['type']=='status' and 'movement confirmed' in e['message'] for e in events) and any(e['type']=='region-water' for e in events): break
                     time.sleep(.05)
                 self.assertTrue(seeded.is_set())
                 self.assertTrue(any(e['type']=='region' and e['name']=='Mock Region' and e['water']==20. for e in events),events)
+                self.assertEqual(next(e for e in events if e['type']=='region-water')['water'],18.)
                 terrain=next(e for e in events if e['type']=='terrain')
                 self.assertEqual((terrain['layer'],base64.b64decode(terrain['data'])),(76,patch_fixture()))
                 def asset(kind):
@@ -305,7 +312,7 @@ class Tests(unittest.TestCase):
                 while time.monotonic()<deadline:
                     _,state=call('GET','/api/events',token=token)
                     neighbor_events.extend(e for e in state['events'] if e['type'].startswith('neighbor-'))
-                    if state['regionDiscovery']['ready']==1 and any(e['type']=='neighbor-objects' for e in neighbor_events):break
+                    if state['regionDiscovery']['ready']==1 and any(e['type']=='neighbor-objects' for e in neighbor_events) and any(e['type']=='neighbor-water' for e in neighbor_events):break
                     time.sleep(.05)
                 self.assertTrue(child_seeded.is_set())
                 self.assertEqual(state['regionDiscovery']['ready'],1)
@@ -313,6 +320,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(metadata['offset'],[512,0])
                 self.assertEqual(metadata['name'],'Neighbor Region')
                 self.assertEqual(metadata['water'],22.)
+                self.assertEqual(next(e for e in neighbor_events if e['type']=='neighbor-water')['water'],31.)
                 self.assertEqual(metadata['regionKey'],'0000040000000800')
                 self.assertEqual(base64.b64decode(next(e for e in neighbor_events if e['type']=='neighbor-terrain')['data']),patch_fixture())
                 self.assertEqual(base64.b64decode(next(e for e in neighbor_events if e['type']=='neighbor-objects')['data']),b'neighbor fixture')
