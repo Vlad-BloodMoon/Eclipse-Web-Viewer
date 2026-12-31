@@ -41,6 +41,7 @@ export async function activateLive(core, callbacks) {
   let session=null, polling=false, region='Waiting for simulator', drawn=false, dirty=false, lastBuild=0;
   let loader=null,terrainInfo=null,capsState='Waiting for CAPS',lastView=null,buildMs=0;
   let lastDiagnostics=0,lastUpgradeCheck=0;
+  const neighborMeta=new Map();let neighborWorker=null,neighborBusy=false,neighborGeneration=0,lastNeighborBuild=0;
   let timer=0, worker=null, workerBusy=false, receivedObjects=0, uploadMs=0, objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
   let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0;const keys=new Set();
   const keyFlags={w:1,z:1,s:2,a:4,q:4,d:8,' ':16};
@@ -70,6 +71,7 @@ export async function activateLive(core, callbacks) {
   }
   function finish(message){
     clearTimeout(timer);regionEnvironment=null;callbacks.setEnvironment(null);
+    neighborWorker?.terminate();neighborWorker=null;neighborMeta.clear();neighborBusy=false;
     loader?.stop();loader=null;worker?.terminate();worker=null;workerBusy=false;arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
     form.querySelectorAll('input,select').forEach(e=>e.disabled=false);
     callbacks.setOfflineControls(true);
@@ -79,6 +81,17 @@ export async function activateLive(core, callbacks) {
     worker?.terminate();workerBusy=false;receivedObjects=0;uploadMs=0;
     const instance=new Worker(new URL('./scene-worker.mjs',import.meta.url),{type:'module'});
     worker=instance;
+    neighborWorker?.terminate();neighborMeta.clear();neighborBusy=false;lastNeighborBuild=0;
+    const terrainWorker=new Worker(new URL('./neighbor-terrain-worker.mjs',import.meta.url),{type:'module'});
+    neighborWorker=terrainWorker;
+    terrainWorker.onmessage=({data})=>{
+      if(session!==active||neighborWorker!==terrainWorker)return;
+      neighborBusy=false;
+      if(data.type==='error'){document.querySelector('#region-discovery').textContent='Neighbor terrain decoder: '+data.message;return;}
+      if(data.type!=='terrain')return;
+      for(const tile of data.tiles){const metadata=neighborMeta.get(tile.regionKey);if(metadata?.generation===tile.generation)callbacks.uploadNeighborTerrain?.(tile,metadata);}
+    };
+    terrainWorker.onerror=()=>{if(neighborWorker===terrainWorker){terrainWorker.terminate();neighborWorker=null;neighborBusy=false;}};
     instance.onmessage=({data})=>{
       if(session!==active||worker!==instance)return;
       workerBusy=false;
@@ -90,6 +103,7 @@ export async function activateLive(core, callbacks) {
       if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}
       callbacks.workspace.updateWorld({items:data.items,width:active.width,height:active.height,pos,agent:active.agent,region});
       loader?.beginFrame();requestEnvironmentAssets();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
+      for(const meta of neighborMeta.values())for(const id of meta.terrain?.textures??[])loader?.request('texture',id,128);
       for(const {kind,id,priority} of data.requests)loader?.request(kind,id,priority);
       if(loader)loader.setUpgradeCandidates(callbacks.setTextureDemand([...loader.desired.values()].filter(a=>a.kind==='texture'||a.kind==='data')));
       loader?.endFrame();
@@ -105,8 +119,8 @@ export async function activateLive(core, callbacks) {
       const result=await request('events',{headers:auth()});resultBacklog=result.backlog??0;
       if(session!==active)return;
       const discovery=document.querySelector('#region-discovery'),neighbors=result.regionDiscovery;
-      if(discovery)discovery.textContent=neighbors?('Event queue: '+neighbors.state+' · '+neighbors.announced+' announced · '+neighbors.correlated+' matched · '+neighbors.rejected+' rejected · '+neighbors.transitions+' transition notices (rendering pending)'):'Not reported by this relay';
-      const objectEvents=[];
+      if(discovery)discovery.textContent=neighbors?('Event queue: '+neighbors.state+' · '+neighbors.announced+' announced · '+neighbors.correlated+' matched · '+(neighbors.ready??0)+' child circuits ready / '+(neighbors.active??0)+' active · '+(neighbors.neighborTerrainPackets??0)+' neighbor terrain packets · '+(neighbors.neighborObjectPackets??0)+' neighbor object packets · '+neighbors.rejected+' rejected · '+neighbors.transitions+' transition notices'):'Not reported by this relay';
+      const objectEvents=[],terrainEvents=[];
       for(const event of result.events){
         if(event.type==='status')status.textContent=event.message;
         else if(event.type==='region'){
@@ -116,7 +130,17 @@ export async function activateLive(core, callbacks) {
         else if(event.type==='environment'){regionEnvironment=event.settings;regionEnvironmentStart=performance.now();callbacks.setEnvironment(event.settings);requestEnvironmentAssets();objectDirty=true;}
         else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}
-        else if(event.type==='objects'){objectEvents.push(event);}
+        else if(event.type==='objects'||event.type==='neighbor-objects'){objectEvents.push(event);}
+        else if(event.type==='neighbor-region'){
+          const meta={...event,generation:++neighborGeneration};neighborMeta.set(event.regionKey,meta);
+          objectEvents.push(event);terrainEvents.push(meta);objectDirty=true;
+        }else if(event.type==='neighbor-terrain'){
+          const meta=neighborMeta.get(event.regionKey);if(meta)terrainEvents.push({...event,generation:meta.generation});
+        }else if(event.type==='neighbor-remove'){
+          const meta=neighborMeta.get(event.regionKey);
+          if(meta){terrainEvents.push({...event,generation:meta.generation});neighborMeta.delete(event.regionKey);}
+          objectEvents.push(event);callbacks.removeNeighborTerrain?.(event.regionKey);objectDirty=true;
+        }
         else if(event.type==='terrain'){
           const bytes=Uint8Array.from(atob(event.data),c=>c.charCodeAt(0));
           const ptr=core.terrain_prepare_input(bytes.byteLength);
@@ -126,6 +150,7 @@ export async function activateLive(core, callbacks) {
         }
       }
       if(objectEvents.length)worker?.postMessage({type:"packets",events:objectEvents});
+      if(terrainEvents.length)neighborWorker?.postMessage({type:"packets",events:terrainEvents});
       const received=core.live_terrain_received();
       progress.textContent=(100*received/(active.width*active.height)).toFixed(1)+'% of terrain samples'+(result.dropped?' · queue losses: '+result.dropped:'');
       if(dirty&&(performance.now()-lastBuild>1000||result.closed)){
@@ -137,6 +162,9 @@ export async function activateLive(core, callbacks) {
       if(view&&(!lastView||view.far!==lastView.far||Math.hypot(...view.eye.map((x,i)=>x-lastView.eye[i]))>2||view.at.reduce((sum,x,i)=>sum+x*lastView.at[i],0)<.985)){
         lastView=view;objectDirty=true;
         request('view',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(view)}).catch(()=>{});
+      }
+      if(neighborWorker&&!neighborBusy&&view&&neighborMeta.size&&performance.now()-lastNeighborBuild>750){
+        lastNeighborBuild=performance.now();neighborBusy=true;neighborWorker.postMessage({type:'build',width:active.width,height:active.height,view});
       }
       if(worker&&!workerBusy&&arrived&&(performance.now()-lastObjects>750||result.closed)){
         const force=objectDirty;objectDirty=false;lastObjects=performance.now();workerBusy=true;
