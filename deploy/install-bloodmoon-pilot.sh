@@ -26,7 +26,7 @@ for p in "$site" "$opt" "$confdir" "$include" "$unit"; do
     [[ ! -e $p && ! -L $p ]] || { echo "Already exists: $p" >&2; exit 1; }
 done
 [[ -z $(ss -H -ltn 'sport = :8766') ]] || { echo "Port 8766 is occupied." >&2; exit 1; }
-for f in dist/index.html dist/viewer.mjs dist/eclipse_core.wasm gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py; do [[ -f $f ]] || exit 1; done
+for f in dist/index.html dist/viewer.mjs dist/eclipse_core.wasm gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py gateway/neighbor_circuits.py; do [[ -f $f ]] || exit 1; done
 apache2ctl configtest
 backup="/var/backups/eclipse-vhost-$(date +%Y%m%d-%H%M%S).conf"
 [[ ! -e $backup ]] || exit 1
@@ -50,7 +50,7 @@ install -d -m 0755 "$site" "$opt/gateway"
 cp -r dist/. "$site/"
 find "$site" -type d -exec chmod 0755 {} +
 find "$site" -type f -exec chmod 0644 {} +
-for f in gateway assets environment relay lludp regions event_queue; do install -m 0644 "gateway/$f.py" "$opt/gateway/$f.py"; done
+for f in gateway assets environment relay lludp regions event_queue neighbor_circuits; do install -m 0644 "gateway/$f.py" "$opt/gateway/$f.py"; done
 install -d -m 0700 "$confdir"
 secret=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 printf 'ECLIPSE_RELAY_KEY=%s\n' "$secret" > "$confdir/relay.env"
