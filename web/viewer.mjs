@@ -1,4 +1,4 @@
-import {cameraPose,normalizeHeading,PoseSmoother} from './navigation.mjs';
+import {cameraPose,normalizeHeading,PoseSmoother,panCamera} from './navigation.mjs';
 import {waterVertices} from './world-water.mjs';
 import {ENV_BYTES,ENV_WGSL,skyWGSL,waterWGSL,localEnvironment,presetPhase,direction,packEnvironment} from './environment.mjs';
 import {litSurfaceWGSL,LIT_STRIDE,mapSlots,materialUniform} from './lit-materials.mjs';
@@ -206,7 +206,20 @@ async function start() {
     else {if(avatarPosition&&cameraMode!=='free')setMode('free');camera.yaw+=dx;camera.pitch=Math.max(-1.45,Math.min(1.45,camera.pitch+dy));}
     invalidate();
   }
-  function zoomCamera(factor){if(avatarPosition&&cameraMode==='first')return;if(avatarPosition&&cameraMode!=='free'){cameraDistance=Math.max(2,Math.min(span*6,cameraDistance*factor));applyAvatarCamera();}else camera.distance=Math.max(3,Math.min(span*6,camera.distance*factor));invalidate();}
+  function zoomCamera(factor){
+    if(avatarPosition&&cameraMode==='first'){if(factor>1.025){cameraDistance=3;setMode('rear');}return;}
+    if(avatarPosition&&cameraMode!=='free'){
+      if(cameraMode==='rear'&&cameraDistance*factor<1.6){setMode('first');return;}
+      cameraDistance=Math.max(1.6,Math.min(span*6,cameraDistance*factor));applyAvatarCamera();
+    }else camera.distance=Math.max(1,Math.min(span*6,camera.distance*factor));invalidate();
+  }
+  function recenterOnMovement(){if(avatarPosition&&cameraMode==='free'&&document.querySelector('#follow-avatar').checked){cameraDistance=8;setMode('rear');}}
+  function pan(dx,dy){if(avatarPosition&&cameraMode==='first')return;if(avatarPosition)setMode('free');camera.target=panCamera(camera,dx,dy,canvas.clientHeight);invalidate();}
+  document.addEventListener('keydown',e=>{
+    if(!avatarPosition||e.ctrlKey||e.altKey||e.metaKey||e.repeat||/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)||!document.querySelector('#login-layer').hidden)return;
+    if(e.key.toLowerCase()==='m'){e.preventDefault();setMode(cameraMode==='first'?'rear':'first');}
+    else if(e.key==='Escape'){e.preventDefault();cameraDistance=8;setMode('rear');}
+  });
   modeSelect.addEventListener('change',()=>setMode(modeSelect.value));
   function focusCelestial(which){
     if(!avatarPosition||(!environment&&!defaultEnvironment))return;
@@ -487,8 +500,8 @@ async function start() {
   function invalidate(){if(!alive)return;frameRequested=true;if(!scheduled&&!framePending){scheduled=true;requestAnimationFrame(draw);}}
   new ResizeObserver(invalidate).observe(canvas);
   let pointer=null;
-  canvas.addEventListener('pointerdown', e=>{if(pointer!==null)return;pointer=e.pointerId;canvas.setPointerCapture(pointer);canvas.focus();});
-  canvas.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;const speed=Number(document.querySelector('#camera-sensitivity').value)/1000;adjustCamera(-e.movementX*speed,e.movementY*speed);});
+  canvas.addEventListener('pointerdown', e=>{if(pointer!==null)return;pointer=e.pointerId;canvas.setPointerCapture(pointer);canvas.focus();e.preventDefault();});
+  canvas.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;if((e.shiftKey||e.buttons&4)&&cameraMode!=='first'){pan(e.movementX,e.movementY);return;}const speed=Number(document.querySelector('#camera-sensitivity').value)/1000;adjustCamera(-e.movementX*speed,e.movementY*speed);});
   for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,e=>{if(pointer===e.pointerId)pointer=null;});
   canvas.addEventListener('wheel',e=>{e.preventDefault();zoomCamera(Math.exp(e.deltaY*0.001));},{passive:false});
   canvas.addEventListener('keydown',e=>{if(avatarPosition)return;const step=Math.max(0.4,camera.distance*0.025);const moves={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]};if(!moves[e.key])return;e.preventDefault();camera.target[0]+=moves[e.key][0];camera.target[2]+=moves[e.key][1];invalidate();});
@@ -502,7 +515,7 @@ async function start() {
   const workspace=initWorkspace({focusObject,moveCamera(action){
     if(action==='left')adjustCamera(-.15,0);else if(action==='right')adjustCamera(.15,0);
     else if(action==='up')adjustCamera(0,-.15);else if(action==='down')adjustCamera(0,.15);
-    else if(action==='in')zoomCamera(.8);else if(action==='out')zoomCamera(1.25);
+    else if(action==='in')zoomCamera(.8);else if(action==='out')zoomCamera(1.25);else if(action==='pan-left')pan(45,0);else if(action==='pan-right')pan(-45,0);else if(action==='pan-up')pan(0,45);else if(action==='pan-down')pan(0,-45);
   }});
   reset.addEventListener('click',()=>{if(avatarPosition)setMode('rear');else initial();invalidate();});
   document.querySelector('#gpu').textContent='WebGPU · local GPU';
@@ -528,7 +541,7 @@ async function start() {
   sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
   updateEnvironmentLabel();
-  const liveReady=await activateLive(core,{viewState,uploadScene,uploadObjects,uploadNeighborTerrain,removeNeighborTerrain,setWater,setNeighborWater,removeNeighborWater,setEnvironment,setDefaultEnvironment,environmentSettings,setTexture,setTextureDemand,canAdmitTexture,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>avatarHeading,turnAvatar,invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;avatarPosition=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
+  const liveReady=await activateLive(core,{viewState,uploadScene,uploadObjects,uploadNeighborTerrain,removeNeighborTerrain,setWater,setNeighborWater,removeNeighborWater,setEnvironment,setDefaultEnvironment,environmentSettings,setTexture,setTextureDemand,canAdmitTexture,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>avatarHeading,turnAvatar,recenterOnMovement,invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;avatarPosition=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
   if(!liveReady)showFixture();
   invalidate();
   document.querySelector('#boot-layer').hidden=true;

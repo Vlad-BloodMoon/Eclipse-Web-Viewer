@@ -69,7 +69,7 @@ export async function activateLive(core, callbacks) {
   function modeUI(){runButton?.setAttribute('aria-pressed',String(running));flyButton?.setAttribute('aria-pressed',String(flying));}
   function toggleMode(mode){if(!arrived)return;if(mode==='run')running=!running;else flying=!flying;modeUI();sendControls();}
   runButton?.addEventListener('click',()=>toggleMode('run'));flyButton?.addEventListener('click',()=>toggleMode('fly'));
-  function updateFlags(){flags=[...keys.values()].reduce((a,b)=>a|b,0);sendControls();}
+  function updateFlags(){flags=[...keys.values()].reduce((a,b)=>a|b,0);if(flags)callbacks.recenterOnMovement?.();sendControls();}
   async function sendControls(){
     if(!session||!arrived||sending)return;
     const now=performance.now(),dt=(now-lastTurn)/1000;lastTurn=now;

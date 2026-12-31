@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {PoseSmoother,movementIntent,controlFrame,cameraPose,TURN_LEFT,TURN_RIGHT} from '../web/navigation.mjs';
+import {panCamera,PoseSmoother,movementIntent,controlFrame,cameraPose,TURN_LEFT,TURN_RIGHT} from '../web/navigation.mjs';
 assert.equal(movementIntent('ArrowRight'),TURN_RIGHT);
 assert.equal(movementIntent('d'),TURN_RIGHT);
 assert.equal(movementIntent('q'),TURN_LEFT);
@@ -28,3 +28,7 @@ for(let t=32;t<600;t+=16)smooth.step(t);
 assert(Math.abs(smooth.current[0]-2)<.005);
 smooth.set([100,0,0]);assert.deepEqual(smooth.current,[100,0,0]);
 console.log('Pose interpolation converges without extrapolation, resets on teleport');
+
+const panned=panCamera({yaw:0,pitch:0,distance:8,target:[0,0,0]},100,50,1000);
+assert(panned[0]<0&&panned[1]>0&&panned[2]===0);
+assert.deepEqual(panCamera({yaw:0,pitch:0,distance:8,target:[1,2,3]},0,0,1000),[1,2,3]);

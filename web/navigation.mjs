@@ -34,3 +34,11 @@ export class PoseSmoother {
   return true;
  }
 }
+
+// Screen-plane translation, independent of avatar facing and simulator movement.
+export function panCamera(pose,dx,dy,height){
+ const {yaw,pitch,distance,target}=pose;
+ const units=2*distance*Math.tan(Math.PI/6)/Math.max(1,height);
+ const right=[Math.cos(yaw),0,-Math.sin(yaw)],up=[-Math.sin(pitch)*Math.sin(yaw),Math.cos(pitch),-Math.sin(pitch)*Math.cos(yaw)];
+ return target.map((v,i)=>v+units*(-dx*right[i]+dy*up[i]));
+}

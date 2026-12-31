@@ -101,6 +101,8 @@ try{
  nav=await stats();if(!nav.controls.some(c=>c.flags===32&&c.fly))throw Error('Descend not sent');
  el('fly-toggle').click();el('run-toggle').click();await sleep(250);
  nav=await stats();if(nav.controls.at(-1)?.fly||nav.controls.at(-1)?.run)throw Error('Return to walking not sent');
+ key('keydown','m');if(el('camera-mode').value!=='first')throw Error('Mouselook shortcut failed');
+ key('keydown','Escape');if(el('camera-mode').value!=='rear')throw Error('Rear camera reset shortcut failed');
  const mode=el('camera-mode');mode.value='first';mode.dispatchEvent(new Event('change'));
  let firstView=null;
  for(let i=0;i<30;i++){await sleep(200);const v=(await stats()).view;if(v?.firstPerson){firstView=v;break;}}
