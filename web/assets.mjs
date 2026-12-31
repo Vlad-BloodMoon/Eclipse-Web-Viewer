@@ -106,12 +106,20 @@ export function decodePbrMaterial(bytes){
 export class AssetLoader {
  constructor(auth,onChange,onTexture,concurrency=4,rawTextures=false,cacheScope=null,settings={}){this.disk=rawTextures&&cacheScope&&typeof indexedDB!=='undefined'?new LocalAssetCache(cacheScope,settings.cacheMiB):null;this.rawTextures=rawTextures;this.decoder=rawTextures?new TextureDecoder(settings.workers):null;this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(rawTextures?6:4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.materialBytes=0;this.resident=new Map();this.localDeferred=new Set();this.negative=new Map();this.lastDemand=new Set();this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.dataTextures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.requestedSince=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();this.bodyMs=0;this.bodyCount=0;this.materialDecodeMs=0;this.materialDecodeCount=0;this.jobLimit=this.concurrency+(rawTextures?this.decoder.lanes.length*2:0);this.networkActive=0;this.networkWait=[];this.rawInflight=new Map();this.rawMemory=new Map();this.rawPersisted=new Set();this.rawReuse=0;this.rawBytes=0;this.decodedHits=0;this.upgrades=0;this.upgradeCandidates=[];this.upgradeAttempts=new Map();this.upgrading=false;}
  map(kind){return kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:kind==='legacy'?this.legacy:kind==='pbr'?this.pbr:kind==='data'?this.dataTextures:this.textures;}
- request(kind,id,priority=0){
+ request(kind,id,priority=0,region=null){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
    if(!['mesh','sculpt','legacy','pbr','texture','data'].includes(kind))return;
    const map=this.map(kind),key=kind+id;
    if(!this.requestedSince.has(key))this.requestedSince.set(key,performance.now());
-   const previous=this.desired.get(key);priority=Math.min(previous?.priority??Infinity,priority);this.desired.set(key,{kind,id,priority});if(this.retrying.has(key)||this.localDeferred.has(key))return;
+   const previous=this.desired.get(key),failed=this.negative.get(key);
+   region=/^[a-f0-9]{16}$/.test(region)?region:null;
+   const untried=r=>!!(failed?.status===404&&r&&!failed.regions.has(r));
+   if(previous&&((!untried(region)&&untried(previous.region))||
+      (untried(region)===untried(previous.region)&&previous.priority<=priority)))region=previous.region??null;
+   priority=Math.min(previous?.priority??Infinity,priority);
+   this.desired.set(key,{kind,id,priority,region});
+   if(untried(region)&&map.get(id)===null){map.delete(id);this.onChange(kind,id);}
+   if(this.retrying.has(key)||this.localDeferred.has(key))return;
    if(map.has(id))return;
    const queued=this.queue.get(key);
    if(queued){queued.priority=queued.frame===this.frame?Math.min(queued.priority,priority):priority;queued.frame=this.frame;return;}
@@ -122,7 +130,7 @@ export class AssetLoader {
  beginFrame(){this.frame++;this.desired.clear();for(const key of this.queue.keys())this.pending.delete(key);this.queue.clear();}
  endFrame(){for(const [key,item] of this.queue){if(item.frame!==this.frame){this.queue.delete(key);this.pending.delete(key);}}
    const demandChanged=this.desired.size!==this.lastDemand.size||[...this.desired.keys()].some(k=>!this.lastDemand.has(k));
-   if(demandChanged){for(const key of this.localDeferred){this.localDeferred.delete(key);const want=this.desired.get(key);if(want)this.request(want.kind,want.id,want.priority);}}
+   if(demandChanged){for(const key of this.localDeferred){this.localDeferred.delete(key);const want=this.desired.get(key);if(want)this.request(want.kind,want.id,want.priority,want.region);}}
    this.lastDemand=new Set(this.desired.keys());
    for(const key of this.requestedSince.keys())if(!this.desired.has(key))this.requestedSince.delete(key);
    this.schedule();
@@ -143,8 +151,8 @@ export class AssetLoader {
    if(this[field]+bytes>limit)throw Error('Local '+kind+' budget reached');
    this[field]+=bytes;this.resident.set(kind+id,{kind,id,bytes,field});this.map(kind).set(id,data);
  }
- rememberFailure(kind,id){
-   const key=kind+id;this.map(kind).set(id,null);this.negative.set(key,{kind,id});
+ rememberFailure(kind,id,status,region){
+   const key=kind+id;this.map(kind).set(id,null);const regions=this.negative.get(key)?.regions??new Set();regions.add(region??null);this.negative.set(key,{kind,id,status,regions});
    while(this.negative.size>1024){const old=this.negative.keys().next().value,entry=this.negative.get(old);this.negative.delete(old);this.map(entry.kind).delete(entry.id);this.onChange(entry.kind,entry.id);}
  }
 
@@ -182,11 +190,11 @@ export class AssetLoader {
        else if(material&&!kinds.some(k=>k.startsWith('pbr')||k.startsWith('legacy')))next=material;
      }
      const {kind,id,key}=next;this.queue.delete(key);this.active++;this.inflight.set(key,performance.now());
-     this.fetch(kind,id).then(()=>this.retried.delete(key)).catch(error=>{if(!this.closed){
+     this.fetch(kind,id).then(()=>{this.retried.delete(key);this.negative.delete(key);}).catch(error=>{if(!this.closed){
        if(error.busy){this.busyCount++;this.pauseUntil=Math.max(this.pauseUntil,performance.now()+1200);const want=this.desired.get(key);if(want)this.queue.set(key,{...want,key,frame:this.frame});}
-       else if(error.retryable&&!this.retried.has(key)){this.retried.add(key);this.retrying.set(key,setTimeout(()=>{this.retrying.delete(key);const want=this.desired.get(key);if(want&&!this.closed)this.request(want.kind,want.id,want.priority);},5000));}
+       else if(error.retryable&&!this.retried.has(key)){this.retried.add(key);this.retrying.set(key,setTimeout(()=>{this.retrying.delete(key);const want=this.desired.get(key);if(want&&!this.closed)this.request(want.kind,want.id,want.priority,want.region);},5000));}
        else if(error.message?.includes('budget')){this.localDeferred.add(key);this.retried.delete(key);}
-       else{this.rememberFailure(kind,id);this.retried.delete(key);this.failures++;const reason=kind+' '+(error.status?'HTTP '+error.status:(error.materialReason??'decode/transport'));this.failureTypes.set(reason,(this.failureTypes.get(reason)??0)+1);}
+       else{this.rememberFailure(kind,id,error.status,error.region);this.retried.delete(key);this.failures++;const reason=kind+' '+(error.status?'HTTP '+error.status:(error.materialReason??'decode/transport'));this.failureTypes.set(reason,(this.failureTypes.get(reason)??0)+1);}
      }}).finally(()=>{
        this.active--;this.inflight.delete(key);if(!this.queue.has(key))this.pending.delete(key);
        if(!this.closed){if(!this.retrying.has(key)&&!this.queue.has(key))this.onChange(kind,id);this.schedule();}
@@ -207,9 +215,10 @@ export class AssetLoader {
  }
  async networkResponse(kind,id){
    let response;
-   try{response=await fetch('./api/asset/'+kind+'/'+id,{headers:this.auth,cache:'no-store',signal:AbortSignal.any([this.abort.signal,AbortSignal.timeout(90000)])});}
+   const region=this.desired.get(kind+id)?.region??null;
+   try{response=await fetch('./api/asset/'+kind+'/'+id+(region?'?region='+region:''),{headers:this.auth,cache:'no-store',signal:AbortSignal.any([this.abort.signal,AbortSignal.timeout(90000)])});}
    catch(error){const failure=Error(String(error.message??error));failure.retryable=true;throw failure;}
-   if(!response.ok){const error=Error('Asset fetch failed: '+response.status);error.status=response.status;error.busy=response.status===503;error.retryable=[502,504].includes(response.status);throw error;}
+   if(!response.ok){const error=Error('Asset fetch failed: '+response.status);error.status=response.status;error.region=region;error.busy=response.status===503;error.retryable=[502,504].includes(response.status);throw error;}
    return response;
  }
  async rawAsset(kind,id){
@@ -303,6 +312,7 @@ export class AssetLoader {
  }
  stop(){this.closed=true;for(const waiter of this.networkWait)waiter.reject(Error('Asset loader closed'));this.networkWait=[];this.rawMemory.clear();this.rawBytes=0;this.rawInflight.clear();this.rawPersisted.clear();this.upgradeCandidates=[];this.decoder?.stop();this.disk?.stop();clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.requestedSince.clear();this.resident.clear();this.localDeferred.clear();this.negative.clear();this.lastDemand.clear();this.retried.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();this.dataTextures.clear();this.legacy.clear();this.pbr.clear();}
 }
+
 
 
 
