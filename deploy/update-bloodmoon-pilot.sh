@@ -11,7 +11,7 @@ unit=eclipse-relay.service
 for d in "$site" "$gateway"; do [[ -d $d && ! -L $d ]] || { echo "Existing pilot missing: $d" >&2; exit 1; }; done
 [[ -f /etc/apache2/eclipse-pilot.conf && -f /etc/eclipse-relay/relay.env ]] || exit 1
 systemctl is-active --quiet "$unit"
-for f in dist/index.html dist/viewer.mjs dist/assets.mjs dist/eclipse_core.wasm dist/j2k-codec.mjs dist/openjpeg-codec.mjs dist/openjpegwasm_decode.wasm gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py; do [[ -s $f ]] || { echo "Missing or empty: $f" >&2; exit 1; }; done
+for f in dist/index.html dist/viewer.mjs dist/assets.mjs dist/eclipse_core.wasm dist/j2k-codec.mjs dist/openjpeg-codec.mjs dist/openjpegwasm_decode.wasm gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py gateway/neighbor_circuits.py; do [[ -s $f ]] || { echo "Missing or empty: $f" >&2; exit 1; }; done
 exec 9>/run/lock/eclipse-pilot-update.lock
 flock -n 9 || { echo "Another update is running" >&2; exit 1; }
 backup=$(mktemp -d /var/backups/eclipse-pilot-XXXXXXXX)
@@ -43,7 +43,7 @@ cp -r dist/. "$webstage/new/"
 find "$webstage/new" -type d -exec chmod 0755 {} +
 find "$webstage/new" -type f -exec chmod 0644 {} +
 chmod 0755 "$gwstage/new"
-for f in gateway assets environment relay lludp regions event_queue; do install -m 0644 "gateway/$f.py" "$gwstage/new/$f.py"; done
+for f in gateway assets environment relay lludp regions event_queue neighbor_circuits; do install -m 0644 "gateway/$f.py" "$gwstage/new/$f.py"; done
 python3 -m py_compile "$gwstage/new/"*.py
 rm -rf "$gwstage/new/__pycache__"
 stopping=1
