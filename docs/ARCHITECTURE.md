@@ -1,6 +1,10 @@
 # Architecture and roadmap
 
-For the current implementation status, detailed Firestorm feature-parity checklist and session handover, see [TODO.md](../TODO.md). The milestones below are historical architectural context, not the current backlog. The separate Eclipse visual identity is deferred until parity is accepted.
+For the current implementation status, see [HANDOFF.md](../HANDOFF.md) and [TODO.md](../TODO.md). The milestones below are historical architectural context, not the current backlog. The separate Eclipse visual identity is deferred until parity is accepted.
+
+## Current architecture (Alpha 20)
+
+Browser talks to a bounded HTTPS relay, using authenticated LLUDP and named CAPS on the grid side. Raw compressed assets decoded in client workers, IndexedDB raw/decoded cache, typed scene batches and WebGPU; no server decoding in the public pilot. Per-session up to ten HTTP transfers under the existing global server cap; adaptive backpressure. Distinguish LLUDP bandwidth request from HTTP asset traffic. Incomplete geometry remains the primary issue despite empty asset queue: instrument UUID demand, delivery to worker, real LOD/face and draw lifecycle. Do not equate transport completion with geometry completeness. Startup currently renders the offline fixture before login; separate live boot state from explicit offline preview. See HANDOFF for live evidence and pending fixes.
 
 ## Non-negotiable goals
 

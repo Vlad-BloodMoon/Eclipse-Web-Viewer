@@ -2,9 +2,9 @@
 
 A browser-native, open-source 3D viewer for OpenSimulator. The goal is to keep rendering, geometry decoding and asset processing on the user's device, not on grid infrastructure.
 
-**Status: World Alpha 12 — live OpenSimulator prototype via a local gateway.** The client receives real terrain, object updates, static meshes, sculpt maps and textures, supports basic movement and nearby chat, and renders locally using WebGPU. Avatar appearance, complete parametric geometry, materials, EEP, inventory and many other viewer functions are unfinished. The public Pages demo remains offline. Alpha 10 was validated partially on a live region. Alpha 11 cold-cache test confirmed fast nearby loading but substantial missing textures and unsupported shapes. Alpha 12 requires live visual validation.
+**Status: World Alpha 20 — live HTTPS pilot, installed on BloodMoon; visual acceptance FAILED / in progress.** Real login and client-side rendering work without installation. Mesh-heavy region loading and missing castle geometry, shared EEP fidelity, avatars and full viewer functionality remain incomplete. See the [live handover](HANDOFF.md) for verified measurements and outstanding defects. GitHub Pages is an offline preview only.
 
-**Project roadmap / handover:** [TODO.md](TODO.md) (French) is the authoritative feature-parity checklist, validation status and next action for every new development session. Read [AGENTS.md](AGENTS.md) before modifying the project. Firestorm is the functional reference; a separate Eclipse visual identity is deferred until the parity milestone is accepted.
+**Project roadmap / handover:** start with [HANDOFF.md](HANDOFF.md), [TODO.md](TODO.md) and [AGENTS.md](AGENTS.md). Active code branch: `dev/alpha20-pilot`, delivered code `1de364b35b78386dc5012f37da4dcdcf3a74668c`; main may be older. Firestorm is the functional reference; Eclipse uses its own distinct implementation and interface. Only release after a coherent batch, verified CI and package.
 
 ## Build and run
 
@@ -38,11 +38,17 @@ The terrain decoder is imported from the public upstream Aurora revision identic
 
 GNU GPL v3. See [LICENSE](LICENSE).
 
-## Local live terrain test
+## Live HTTPS pilot and historical local tests
+
+The regular pilot is https://bloodmoonpack.com/eclipse/ (existing lightweight relay only, no install). [Alpha 20 CI](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52968385898) and [deployment guide](deploy/ALPHA20-TEST.md). The installation/rollback path is documented in [HANDOFF.md](HANDOFF.md). Simulated browser tests transfer 199.2 MiB in 37.086 s cold / 4.765 s warm on the exact release CI, not a real grid benchmark. The remaining missing castle and startup demo flash are blocking issues, not accepted features.
+
+### Historical: local live terrain test
 
 The Windows Gateway workflow builds a downloadable standalone package, including the static WASM viewer. Extract the archive and follow `README-WINDOWS.txt`. For development with Python 3.12 or newer, run `python gateway/gateway.py --login-uri https://grid.example:8002/ --sim-ip 203.0.113.10` after building `dist/`. The gateway binds only to 127.0.0.1 and requires an explicit simulator allowlist. HTTPS login is preferred; an unencrypted legacy HTTP login requires both the command-line opt-in and explicit browser consent. Use a disposable test avatar, never production credentials on HTTP. No credentials in logs, URL or browser storage. The gateway has been exercised against a local mock XML-RPC/UDP simulator and the maintainer's live OpenSimulator test region; individual alpha features still require live validation. HTTP polling is a provisional local transport; production needs a separate security and performance review before any public deployment.
 
-## World alpha 2
+## Historical development notes (Alpha 2–12; not current state)
+
+### World alpha 2
 
 The loopback viewer now streams real object updates, compressed updates, terse transforms and removals, requests cache misses, displays basic untextured prims and linked transforms, and offers nearby chat on channel 0. GPU drawing, object interpretation and geometry remain in the browser. The camera focuses on the simulator-reported arrival position. Water uses the real region water height with a simplified translucent surface; sky is a generic gradient, not EEP. Unsupported mesh/sculpt/complex shapes are visibly counted as bounds (toggle off in World panel). Avatars are detected, not rendered yet. No asset decoding, PBR, movement commands, inventory, IM, or Hypergrid crossings are implemented in this alpha. Use a disposable test avatar with HTTP grids; no server changes are needed.
 
