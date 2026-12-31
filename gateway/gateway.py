@@ -1,6 +1,6 @@
 """Eclipse Gateway: local development or opt-in bounded HTTPS relay."""
 import argparse, base64, collections, hashlib, http.server, ipaddress, json, math
-import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client, xml.etree.ElementTree as ET
+import os, pathlib, re, secrets, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid, xmlrpc.client, xml.etree.ElementTree as ET
 import lludp as udp
 from relay import Admission
 from event_queue import EventQueue, RegionDiscovery
@@ -402,8 +402,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             session=self.authorized()
             if not session or session.closed: self.reply(401,{'error':'No session.'}); return
             try:
-                _,_,_,kind,ident=self.path.split('/')
-                data=session.assets.get(kind,ident)
+                parsed=urllib.parse.urlsplit(self.path)
+                _,_,_,kind,ident=parsed.path.split('/')
+                query=urllib.parse.parse_qs(parsed.query,strict_parsing=True)
+                region=query.get('region',[None])
+                if set(query)-{'region'} or len(region)!=1 or region[0] is not None and not re.fullmatch(r'[a-f0-9]{16}',region[0]):raise ValueError('Invalid route hint')
+                data=session.assets.get(kind,ident,region[0])
             except AssetTimeout: self.reply(504,{'error':'Grid asset deadline exceeded.'})
             except AssetBusy: self.reply(503,{'error':'Asset loader busy; retry.'})
             except urllib.error.HTTPError as exc: self.reply(404 if exc.code in (404,410) else 502,{'error':'Grid asset fetch failed.'})
