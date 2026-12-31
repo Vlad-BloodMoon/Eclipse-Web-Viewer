@@ -1,5 +1,7 @@
 # Eclipse Web Viewer
 
+**Lot interne Alpha 22 :** [env/LOD/textures](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha22-environment/ENVIRONMENT-ALPHA22.md), code `2dcd19fde98a9a02308632cd63507bafb8d8d09d`, [CI 52977396531](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52977396531). Navigation CI 52974578160 verte; lot combiné à vérifier. Alpha 21 reste installé. Cycle OpenSim par défaut authentique vérifié sur l'asset public, presets locaux, lune taille/alpha, diagnostic, hystérésis LOD et suppression requêtes texture sans gain. Tests Python/Node locaux verts ; GPU local indisponible (binaire Chromium absent), CI GPU requise. Aucun résultat de performance réelle encore.
+
 A browser-native, open-source 3D viewer for OpenSimulator. The goal is to keep rendering, geometry decoding and asset processing on the user's device, not on grid infrastructure.
 
 **Status: World Alpha 21 — live HTTPS pilot, installed on BloodMoon; partial visual acceptance.** Castle geometry now appears; warm-cache reconnection reported instantaneous. Cold textures, view-dependent deformation, camera/movement, EEP and real avatars remain open. Real login and client-side rendering work without installation. Mesh loading and LOD fidelity, shared EEP, avatars and full viewer functionality remain incomplete. See the [live handover](HANDOFF.md) for verified measurements and outstanding defects. GitHub Pages is an offline preview only.
