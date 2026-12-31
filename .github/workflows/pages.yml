@@ -28,7 +28,7 @@ jobs:
       - run: node scripts/test-terrain.mjs
       - name: Package server pilot without build tools
         run: |
-          tar -czf "$RUNNER_TEMP/eclipse-server.tar.gz" dist gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py deploy
+          tar -czf "$RUNNER_TEMP/eclipse-server.tar.gz" dist gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py gateway/neighbor_circuits.py deploy
           cp "$RUNNER_TEMP/eclipse-server.tar.gz" dist/eclipse-server.tar.gz
           (cd dist && sha256sum eclipse-server.tar.gz > eclipse-server.tar.gz.sha256)
       - uses: actions/upload-pages-artifact@v3
