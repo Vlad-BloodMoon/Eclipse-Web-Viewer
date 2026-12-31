@@ -71,3 +71,25 @@ const result=buildTexturedObjects(sceneStore,256,256,{primCore:prim,bounds:false
 assert.equal(result.primCount,2);assert.equal(result.shapeBounds,0);assert.equal(result.meshCount,0);assert(result.batches.every(b=>b.vertices.every(Number.isFinite)));
 assert.equal(prim.volume(make(255,1),3),null);
 console.log('Real LLVolume WASM: face counts, curved/deformed/hollow shapes, normals/UV, rectangular sculpt, mirror, cache and scene integration verified.');
+
+const {NeighborTerrain,terrainStep,terrainTranslation}=await import('../web/neighbor-terrain.mjs');
+const wasm=await WebAssembly.compile(await readFile(new URL('../dist/eclipse_core.wasm',import.meta.url)));
+const neighbors=new NeighborTerrain(async()=> (await WebAssembly.instantiate(wasm)).exports);
+const east={type:'neighbor-region',regionKey:'0000040000000800',generation:1,width:256,height:256,offset:[512,0]};
+const north={type:'neighbor-region',regionKey:'0000020000000900',generation:2,width:512,height:256,offset:[0,256]};
+await neighbors.packets([east,north,...[east,north].map(r=>({type:'neighbor-terrain',regionKey:r.regionKey,generation:r.generation,layer:76,data:packet.toString('base64')}))]);
+assert.deepEqual(terrainTranslation(east,512,256),[384,0]);
+assert.deepEqual(terrainTranslation(north,512,256),[0,-256]);
+assert.equal(terrainStep(0),1);assert.equal(terrainStep(400),4);
+const tiles=neighbors.build(512,256,{eye:[500,128,25],at:[1,0,0],far:512});
+assert.equal(tiles.length,2);
+const e=tiles.find(t=>t.regionKey===east.regionKey), n=tiles.find(t=>t.regionKey===north.regionKey);
+assert.deepEqual(Array.from(e.vertices.slice(0,3)),[256.5,25,127.5]);
+assert.deepEqual(Array.from(n.vertices.slice(0,3)),[-255.5,25,-128.5]);
+assert.equal(e.received,256);assert.equal(n.received,256);
+assert.equal(neighbors.build(512,256,{eye:[500,128,25],far:512}).length,0);
+await neighbors.packets([{type:'neighbor-remove',regionKey:east.regionKey,generation:1}]);
+assert(!neighbors.regions.has(east.regionKey));assert(neighbors.regions.has(north.regionKey));
+assert.equal(sceneData(core).width,512);
+console.log('Real neighbor terrain WASM: independent decoders, varregion offsets, LOD and removal verified.');
+
