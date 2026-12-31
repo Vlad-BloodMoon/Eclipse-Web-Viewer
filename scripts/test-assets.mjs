@@ -281,3 +281,26 @@ console.log('Decoded image cache record and bounds passed');
  a.stop();
  console.log('Shared image coalescing, six-transfer hard cap, single cache write and queue aging passed');
 }
+
+
+{
+ const id='93'.repeat(16),region='0000040000000800',second='0000040000000900';
+ const loader=new AssetLoader({},()=>{},()=>[],1);loader.ready=true;loader.schedule=()=>{};
+ loader.request('mesh',id,1);loader.rememberFailure('mesh',id,404,null);
+ loader.beginFrame();loader.request('mesh',id,1);loader.request('mesh',id,2,region);
+ assert.equal(loader.desired.get('mesh'+id).region,region);
+ assert(!loader.meshes.has(id));
+ const orig=globalThis.fetch;let path;
+ try{
+   globalThis.fetch=async url=>{path=url;return new Response(null,{status:404});};
+   await assert.rejects(loader.networkResponse('mesh',id),e=>e.status===404&&e.region===region);
+   assert.equal(path,'./api/asset/mesh/'+id+'?region='+region);
+ }finally{globalThis.fetch=orig;}
+ loader.rememberFailure('mesh',id,404,region);
+ loader.beginFrame();loader.request('mesh',id,0,region);assert.equal(loader.meshes.get(id),null);
+ loader.request('mesh',id,4,second);assert(!loader.meshes.has(id));
+ loader.rememberFailure('mesh',id,404,second);
+ loader.beginFrame();loader.request('mesh',id,0,region);loader.request('mesh',id,1,second);assert.equal(loader.meshes.get(id),null);
+ loader.stop();
+ console.log('Region hints route a missing asset to an untried granted region without repeated permanent misses');
+}
