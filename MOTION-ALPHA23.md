@@ -1,5 +1,8 @@
 # Alpha 23 — mouvement et pose
 
+**Alpha 23 — paquet vérifié, à installer pour recette** : [CI 52983161592](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52983161592) entièrement réussie (build et WebGPU, dont dense/Welcome, cache, commandes run/fly et caméra). Code exact `6fc7ad55fdb9e3fc435ff298e7ee2c306af163cb`. Artifact `eclipse-alpha23-bloodmoon-pilot`, ID `18337322310`. Alpha 22 reste installé jusqu'à confirmation. Alpha 23 cible mouvement/pose/caméra; eau non corrigée. Vérifier COMMIT.txt et SHA256SUMS avant installation.
+
+
 Candidat Alpha 23 : `dev/alpha23-pilot`, à livrer uniquement après CI complète. Alpha 22 installé et testé par Mickaël. Lune visible et déformations améliorées, marche trop lente et saccadée, caméra à approfondir, eau non satisfaisante.
 
 ## Correctifs

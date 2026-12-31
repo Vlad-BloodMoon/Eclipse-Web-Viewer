@@ -1,5 +1,8 @@
 # TODO — Eclipse Web Viewer
 
+**Alpha 23 — paquet vérifié, à installer pour recette** : [CI 52983161592](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52983161592) entièrement réussie (build et WebGPU, dont dense/Welcome, cache, commandes run/fly et caméra). Code exact `6fc7ad55fdb9e3fc435ff298e7ee2c306af163cb`. Artifact `eclipse-alpha23-bloodmoon-pilot`, ID `18337322310`. Alpha 22 reste installé jusqu'à confirmation. Alpha 23 cible mouvement/pose/caméra; eau non corrigée. Vérifier COMMIT.txt et SHA256SUMS avant installation.
+
+
 **31 décembre 2026 — recette Alpha 22 partielle, lot interne Alpha 23 `dev/alpha23-motion`.** Château et meshes nettement améliorés, lune partagée visible, déplacement latéral involontaire corrigé. Non validés : caméra encore éloignée de l'ergonomie attendue, eau, marche lente/saccadée, course et vol. Cache chaud instantané constaté à Alpha 21; conserver ce résultat. Alpha 23 dissocie la pose locale du rebuild scène (750 ms), interpole uniquement les positions reçues, isole le marqueur local, envoie les flags de mouvement natifs et SetAlwaysRun, ajoute le vol avec montée/descente. Le simulateur reste autorité physique, ne pas imposer ubODE aux autres simulateurs. Tests locaux Python (40) et JS navigation/pose verts ; CI du candidat de livraison et recette réelle à faire. Camera : M/Echap, zoom vers première personne, pan, recentrage au déplacement. Candidat `dev/alpha23-pilot` à tester uniquement après CI verte. Ne pas livrer de paquet avant les validations. Eau fidèle (reflets/réfraction) et caméra avancée restent au backlog.
 
 
