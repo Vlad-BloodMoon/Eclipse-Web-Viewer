@@ -50,9 +50,10 @@ async function run(){
  el('login-form').requestSubmit();
  await waitFor(()=>/\b[1-9]\d*\/\d+ loaded mesh instances/.test(el('objects').textContent)&&/\b[1-9]\d* resident/.test(el('texture-status').textContent)&&startupGPU.frames>framesBefore,'First scene');
  const firstMs=Math.round(performance.now()-t);
- await waitFor(()=>el('objects').textContent.includes('800/800 loaded mesh instances')&&el('objects').textContent.includes('409600 object triangles')&&el('texture-status').textContent.includes('0/800 required texture IDs missing')&&el('asset-status').textContent.includes('0 pending ('),'Full scene');
+ await waitFor(()=>el('objects').textContent.includes('800/800 loaded mesh instances')&&el('objects').textContent.includes('409600 object triangles')&&/^800 resident · 0\/800 required texture IDs missing/.test(el('texture-status').textContent)&&/ · 0 pending \(/.test(el('asset-status').textContent),'Full scene');
  await waitFor(()=>denseDraw.max>=409600*3,'Full geometry submitted');
  await startupGPU.device.queue.onSubmittedWorkDone();
+ await waitFor(()=>/^800 resident · 0\/800 required texture IDs missing/.test(el('texture-status').textContent)&&/ · 0 pending \(/.test(el('asset-status').textContent),'Stable full scene');
  const completeMs=Math.round(performance.now()-t),after=await stats();
  const {device,texture,size:[w,h]}=startupGPU;
  const read=device.createBuffer({size:512,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ}),enc=device.createCommandEncoder();
