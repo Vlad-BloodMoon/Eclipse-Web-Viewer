@@ -193,7 +193,11 @@ class Session:
                 self.eq_thread=threading.Thread(target=self.eq.run,daemon=True)
                 self.eq_thread.start()
             environment=self.assets.environment()
-            self.event('environment',settings=environment)
+            if environment:self.event('environment',settings=environment)
+            if not self.stop.is_set():
+                default=self.assets.default_environment()
+                if not environment:self.event('environment',settings=default)
+                self.event('default-environment',settings=default)
         except AssetError as exc:
             self.event('caps',ready=False,message=str(exc))
         except Exception:

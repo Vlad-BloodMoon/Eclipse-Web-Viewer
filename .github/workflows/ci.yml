@@ -1,7 +1,7 @@
 name: Web prototype CI
 on:
   push:
-    branches: [main, 'dev/eep-dome-world-next', 'perf/alpha19-pipeline', 'dev/alpha19-pilot', 'perf/alpha20-mesh-first', 'dev/alpha20-pilot', 'fix/alpha21-mesh-delivery', 'dev/alpha21-pilot', 'dev/alpha22-navigation']
+    branches: [main, 'dev/eep-dome-world-next', 'perf/alpha19-pipeline', 'dev/alpha19-pilot', 'perf/alpha20-mesh-first', 'dev/alpha20-pilot', 'fix/alpha21-mesh-delivery', 'dev/alpha21-pilot', 'dev/alpha22-navigation', 'dev/alpha22-environment']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -55,7 +55,7 @@ jobs:
       - name: Load dense world through real browser with mock gateway
         run: python3 scripts/test-webgpu-materials.py --dense
       - name: Load delayed Welcome-sized mock assets through the browser
-        if: github.ref_name == 'perf/alpha20-mesh-first' || github.ref_name == 'dev/alpha20-pilot' || github.ref_name == 'fix/alpha21-mesh-delivery' || github.ref_name == 'dev/alpha21-pilot' || github.ref_name == 'dev/alpha22-navigation'
+        if: github.ref_name == 'perf/alpha20-mesh-first' || github.ref_name == 'dev/alpha20-pilot' || github.ref_name == 'fix/alpha21-mesh-delivery' || github.ref_name == 'dev/alpha21-pilot' || github.ref_name == 'dev/alpha22-navigation' || github.ref_name == 'dev/alpha22-environment'
         env:
           ECLIPSE_FIXTURE_WELCOME: "1"
         run: python3 scripts/test-webgpu-materials.py --dense

@@ -42,6 +42,9 @@ def packet(i):
     return u32(0)+blob(data,2)
 def events():
     data=[dict(type='region',name='Dense fixture',water=20,terrain=None),dict(type='caps',ready=True,names=['GetMesh2','GetTexture']),dict(type='position',position=[128,128,26],heading=0),dict(type='terrain',layer=76,data='CAEQTBEAAMhBAAAAJhA=')]
+    shared={'source':'Fixture shared EEP','sun_rotation':[0,0.70710678,0,0.70710678],'moon_rotation':[0,-0.70710678,0,0.70710678],'moon_scale':20,'moon_brightness':0.8,'cloud_shadow':0}
+    default={'source':'OpenSim default day cycle','cycle':{'length':14400,'phase':0,'altitudes':[1000,2000,3000],'tracks':[[],[[0,{'sun_rotation':[0,0,0,1]}],[0.25,{'sun_rotation':[0,-0.70710678,0,0.70710678]}],[0.5,{'sun_rotation':[0,1,0,0]}],[0.75,{'sun_rotation':[0,0.70710678,0,0.70710678]}]],[],[],[]]}}
+    data.extend([dict(type='environment',settings=shared),dict(type='default-environment',settings=default)])
     for start in range(0,N+SCULPTS,100):
         batch=[packet(i) for i in range(start,min(start+100,N+SCULPTS))]
         data.append(dict(type='objects',messageId=13,data=base64.b64encode(b'\0'*10+bytes([len(batch)])+b''.join(batch)).decode()))

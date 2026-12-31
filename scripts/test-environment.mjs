@@ -53,3 +53,20 @@ near(extended[19],2.5);near(extended[23],4.7,1e-6);near(extended[46],.25);near(e
 const defaults=packEnvironment({},Array(16).fill(0),0,false,false,false,false,false);
 near(defaults[16],.4954,1e-6);near(defaults[23],.7,1e-6);near(defaults[32],.25);
 console.log('EEP reference control ranges and missing-field defaults passed');
+
+
+const {localEnvironment,presetPhase,direction}=await import('../web/environment.mjs');
+const q=(angle)=>[0,-Math.sin(angle/2),0,Math.cos(angle/2)];
+const defaultCycle={cycle:{phase:0,length:100,altitudes:[1000,2000,3000],tracks:[[],[[0,{sun_rotation:q(0),moon_id:'m'}],[.25,{sun_rotation:q(Math.PI/2),moon_id:'m'}],[.5,{sun_rotation:q(Math.PI),moon_id:'m'}],[.75,{sun_rotation:q(3*Math.PI/2),moon_id:'m'}]],[],[],[]]}};
+near(presetPhase(defaultCycle,'midday'),.25);
+near(presetPhase(defaultCycle,'midnight'),.75);
+near(presetPhase(defaultCycle,'sunrise'),0);
+near(presetPhase(defaultCycle,'sunset'),.5);
+const shared={sun:[1,0,0],moon_id:'custom'};
+assert.equal(localEnvironment(shared,defaultCycle,'eep').moon_id,'custom');
+assert.equal(localEnvironment(shared,defaultCycle,'midnight').moon_id,'m');
+assert.deepEqual(localEnvironment(shared,null,'midnight'),shared);
+near(direction(localEnvironment(shared,defaultCycle,'midday').sun_rotation)[1],1);
+const giant=packEnvironment({moon_rotation:q(Math.PI/2),moon_scale:20,sun_scale:20,moon_brightness:.3},Array(16).fill(0));
+near(giant[39],20);near(giant[44],20);near(giant[80],.3,1e-6);near(giant[81],1);
+console.log('OpenSim default phase presets and full celestial scale/brightness passed');

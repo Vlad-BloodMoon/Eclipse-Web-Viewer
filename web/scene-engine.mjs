@@ -3,7 +3,7 @@ import {ObjectStore,buildTexturedObjects,mapEntities,collectAssetDemand,FaceVert
 // Worker-owned scene state. Exact batch comparison means unchanged static
 // buffers are not transferred or re-uploaded even when avatars move.
 export class SceneEngine {
- constructor(){this.objects=new ObjectStore();this.neighbors=new Map();this.meshes=new Map();this.legacy=new Map();this.pbr=new Map();this.sculpts=new Map();this.sculptGeometry=new Map();this.previous=new Map();this.vertexCache=new FaceVertexCache();this.dirty=true;}
+ constructor(){this.objects=new ObjectStore();this.neighbors=new Map();this.meshes=new Map();this.legacy=new Map();this.pbr=new Map();this.sculpts=new Map();this.sculptGeometry=new Map();this.previous=new Map();this.vertexCache=new FaceVertexCache();this.lodState=new Map();this.dirty=true;}
  packets(events){
    for(const e of events){
      if(e.type==='neighbor-region'){
@@ -47,7 +47,7 @@ export class SceneEngine {
    if(!this.dirty&&!force)return {type:'idle',received:this.received()};
    this.dirty=false;const start=performance.now();
    const requests=new Map(),store=this.combined(opts.agent),items=mapEntities(store);
-   const result=buildTexturedObjects(store,opts.width,opts.height,{...opts,completeScene:true,vertexCache:this.vertexCache,primCore:this.primCore,meshes:this.meshes,legacy:this.legacy,pbr:this.pbr,sculpts:this.sculpts,sculptGeometry:this.sculptGeometry,request(kind,id,priority,region){const key=kind+id,old=requests.get(key);if(!old||priority<old.priority)requests.set(key,{kind,id,priority,...(region?{region}: {})});}});
+   const result=buildTexturedObjects(store,opts.width,opts.height,{...opts,completeScene:true,vertexCache:this.vertexCache,lodState:this.lodState,primCore:this.primCore,meshes:this.meshes,legacy:this.legacy,pbr:this.pbr,sculpts:this.sculpts,sculptGeometry:this.sculptGeometry,request(kind,id,priority,region){const key=kind+id,old=requests.get(key);if(!old||priority<old.priority)requests.set(key,{kind,id,priority,...(region?{region}: {})});}});
    const next=new Map(),transfer=[];
    for(const batch of result.batches){
       const old=this.previous.get(batch.id),verts=batch.vertices;

@@ -433,3 +433,23 @@ console.log('Alpha 18: budget failures do not churn decoded assets; minimum real
  assert.deepEqual(sizes(right),sizes(left));
  console.log('Rotating camera at fixed eye no longer swaps LOD budget between stationary meshes');
 }
+{
+ const {stableLodRank,collectAssetDemand}=await import('../web/objects.mjs');
+ assert.equal(stableLodRank(.14),0);
+ assert.equal(stableLodRank(.125,0),0);
+ assert.equal(stableLodRank(.1,0),1);
+ assert.equal(stableLodRank(.14,1),1);
+ assert.equal(stableLodRank(.16,1),0);
+ const s=new ObjectStore(),id='a'.repeat(32),missingTexture='b'.repeat(32);
+ const o=store.items.get(10);
+ s.items.set(10,{...o,meshId:id,pos:[120,100,25],faces:[o.faces[0],{...o.faces[0],id:missingTexture}]});
+ const view={eye:[100,100,25],anchor:[100,100,25],at:[1,0,0],far:64};
+ const before=collectAssetDemand(s,{view});
+ assert(before.some(x=>x.kind==='mesh'));assert(!before.some(x=>x.kind==='texture'));
+ const after=collectAssetDemand(s,{view,meshes:new Map([[id,{...decoded,faces:[decoded.faces[0],null]}]])});
+ assert(after.some(x=>x.kind==='texture'&&x.id===o.faces[0].id));assert(!after.some(x=>x.id===missingTexture));
+ const {textureUpgradeEdge}=await import('../web/decoded-cache.mjs');
+ assert.equal(textureUpgradeEdge(80,{w:512,h:512},128),null);
+ assert.equal(textureUpgradeEdge(10,{w:512,h:512},128),512);
+ console.log('LOD boundary hysteresis, valid mesh face demand and no-op texture upgrades passed');
+}

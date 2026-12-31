@@ -130,6 +130,14 @@ async function testEnvironment(device,camera,read){
  const direct={...day,sun:[0,1,0],cloud_shadow:0,sunlight:[1,1,1]};
  const disc=await draw(direct),customDisc=await draw(direct,sp,false,true);
  if(!(customDisc[1]+40<disc[1]))throw Error('custom sun texture '+JSON.stringify([disc,customDisc]));
+ // The texture must occupy the user-selected angular extent and preserve
+ // alpha independently of the moon brightness control.
+ const moon={sun:[0,-1,0],moon_rotation:[0,-Math.SQRT1_2,0,Math.SQRT1_2],moon_brightness:.8,moon_scale:20,cloud_shadow:0,horizon:[0,0,0],density:[0,0,0],haze_horizon:0,haze_density:0};
+ const offAxis=[Math.sin(.35),Math.cos(.35),0,1,1,0,0,0,0,0,1,0,0,3,3,0];
+ const tiny=await draw({...moon,moon_scale:1},sp,false,true,offAxis);
+ const large=await draw(moon,sp,false,true,offAxis);
+ const dim=await draw({...moon,moon_brightness:.2},sp,false,true,offAxis);
+ if(!(large[0]>tiny[0]+100&&large[0]>dim[0]+100&&large[2]>large[1]+35))throw Error('Moon size/brightness/texture '+JSON.stringify([tiny,large,dim]));
  const blue=await draw({...day,water:[0,.2,.9],fresnel_scale:0,fresnel_offset:0},wp);
  const red=await draw({...day,water:[.9,.2,0],fresnel_scale:0,fresnel_offset:0},wp);
  if(!(blue[2]>blue[0]+60&&red[0]>red[2]+60))throw Error('water fog tint '+JSON.stringify([blue,red]));
@@ -156,11 +164,12 @@ async function testEnvironment(device,camera,read){
  if(!(eepRed[0]>eepRed[2]+50&&eepBlue[2]>eepBlue[0]+50))throw Error('EEP atmosphere tint '+JSON.stringify([eepRed,eepBlue]));
  const thin=await draw({...eep,density_multiplier:0},sp,false,false,view,false);
  if(!(eepRed[0]>thin[0]+50))throw Error('EEP optical density '+JSON.stringify([eepRed,thin]));
- const error=await device.popErrorScope();if(error)throw Error(error.message);return 8;
+ const error=await device.popErrorScope();if(error)throw Error(error.message);return 9;
 }
 let result;try{result={ok:true,message:await test()};}catch(e){result={ok:false,message:String(e.stack??e)};}
 document.querySelector('#result').textContent=JSON.stringify(result);
 await fetch('/fixture-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 </script>
+
 
 

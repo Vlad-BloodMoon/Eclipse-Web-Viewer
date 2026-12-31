@@ -1,6 +1,6 @@
 """Read-only, bounded LLSD environment snapshot. No asset URLs or arbitrary
 server-provided fields are forwarded into the browser."""
-import math, time, uuid, xml.etree.ElementTree as ET
+import math, re, time, uuid, xml.etree.ElementTree as ET
 
 MAX_ENV=1024*1024
 
@@ -29,6 +29,84 @@ def parse_llsd(data):
         if node.tag in ('string','uuid'): return node.text or ''
         return None
     return read(root[0])
+
+def parse_settings_notation(data):
+    """Bounded LLSD notation subset for OpenSim's built-in settings asset.
+    Reject unsupported representations, duplicate keys and trailing data.
+    """
+    if len(data)>MAX_ENV: raise ValueError('Settings size')
+    source=data.decode('utf-8-sig')
+    header='<? llsd/notation ?>'
+    if not source.startswith(header): raise ValueError('Settings notation header')
+    pos=len(header);count=0
+    number=re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+    ident=re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+    def space():
+        nonlocal pos
+        while pos<len(source) and source[pos].isspace():pos+=1
+    def take(char):
+        nonlocal pos
+        space()
+        if pos<len(source) and source[pos]==char:pos+=1;return True
+        return False
+    def require(char):
+        if not take(char):raise ValueError('Settings delimiter')
+    def string():
+        nonlocal pos
+        space()
+        if pos>=len(source) or source[pos] not in ("'",'"'):raise ValueError('Settings string')
+        quote=source[pos];pos+=1;out=[]
+        while pos<len(source):
+            ch=source[pos];pos+=1
+            if ch==quote:return ''.join(out)
+            if ch=='\\':
+                if pos>=len(source):break
+                ch=source[pos];pos+=1
+                if ch not in ("'",'"','\\','n','r','t'):raise ValueError('Settings escape')
+                ch={'n':'\n','r':'\r','t':'\t'}.get(ch,ch)
+            out.append(ch)
+        raise ValueError('Settings unclosed string')
+    def read(depth=0):
+        nonlocal pos,count
+        count+=1
+        if depth>20 or count>20000:raise ValueError('Settings limits')
+        space()
+        if pos>=len(source):raise ValueError('Settings truncated')
+        if take('{'):
+            result={}
+            if take('}'):return result
+            while True:
+                k=string();require(':')
+                if k in result:raise ValueError('Settings duplicate key')
+                result[k]=read(depth+1)
+                if take('}'):return result
+                require(',')
+        if take('['):
+            result=[]
+            if take(']'):return result
+            while True:
+                result.append(read(depth+1))
+                if take(']'):return result
+                require(',')
+        ch=source[pos]
+        if ch in ("'",'"'):return string()
+        if ch=='!':pos+=1;return None
+        if ch in ('r','i'):
+            pos+=1;m=number.match(source,pos)
+            if not m:raise ValueError('Settings number')
+            pos=m.end();v=float(m.group())
+            if not math.isfinite(v):raise ValueError('Settings number')
+            return v
+        if ch=='u':
+            pos+=1;m=ident.match(source,pos)
+            if not m:raise ValueError('Settings UUID')
+            pos=m.end();return m.group()
+        for token,value in (('true',True),('false',False),('1',True),('0',False)):
+            if source.startswith(token,pos):pos+=len(token);return value
+        raise ValueError('Unsupported settings notation')
+    value=read();space()
+    if pos!=len(source):raise ValueError('Settings trailing data')
+    return value
 
 def vec(obj,key,n=3):
     v=obj.get(key)
@@ -123,8 +201,13 @@ def clean_track(track,frames,kind):
             if clean: keys[t%1]=clean
     return [[t,keys[t]] for t in sorted(keys)]
 
-def environment_snapshot(data,now=None):
-    value=parse_llsd(data); result={}
+def environment_snapshot(data,now=None,default_asset=False):
+    value=parse_settings_notation(data) if default_asset and data.lstrip().startswith(b"<? llsd/notation ?>") else parse_llsd(data); result={}
+    if default_asset:
+        # Only the fixed OpenSim default day-cycle asset fetched through the
+        # negotiated ViewerAsset capability is passed with this flag.
+        if not isinstance(value,dict) or not isinstance(value.get('frames'),dict) or not isinstance(value.get('tracks'),list): return None
+        value={'environment':{'day_cycle':value,'day_length':14400,'day_offset':57600}}
     if isinstance(value,dict) and isinstance(value.get('environment'),dict):
         env=value['environment']; cycle=env.get('day_cycle')
         if isinstance(cycle,dict):
@@ -138,7 +221,7 @@ def environment_snapshot(data,now=None):
                 alt=vec(env,'track_altitudes',3)
                 if alt is None or any(x<0 for x in alt): alt=[1000,2000,3000]
                 if any(cleaned):
-                    result={'source':'EEP region cycle','cycle':{'length':length,'phase':fraction,'tracks':cleaned,'altitudes':sorted(alt)}}
+                    result={'source':'OpenSim default day cycle' if default_asset else 'EEP region cycle','cycle':{'length':length,'phase':fraction,'tracks':cleaned,'altitudes':sorted(alt)}}
                     # Compatibility for older clients: nearest ground frames.
                     for track in cleaned[:2]:
                         if track: result.update(min(track,key=lambda x:abs((x[0]-fraction+.5)%1-.5))[1])
@@ -152,5 +235,6 @@ def environment_snapshot(data,now=None):
         x,y,z,w=rot
         result['sun']=[2*(x*x+w*w)-1,2*(x*z-y*w),-2*(x*y+z*w)]
     return result
+
 
 

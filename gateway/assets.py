@@ -300,6 +300,20 @@ class Assets:
             except Exception: pass
         return None
 
+    def default_environment(self):
+        # OpenSim EnvironmentModule's built-in More Daylight day-cycle UUID.
+        # No client-controlled identifier or URL; use the negotiated cap only.
+        with self.lock: cap=self.caps.get('ViewerAsset')
+        if not cap:return None
+        try:
+            url=urllib.parse.urlsplit(cap)
+            query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
+            query.append(('settings_id','5646d39e-d3d7-6aff-ed71-30fc87d64a92'))
+            target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
+            raw=bounded_asset_get(self.config,target,deadline=8,limit=MAX_ENV)
+            return environment_snapshot(raw,default_asset=True)
+        except Exception:return None
+
     def set_region_caps(self,key,caps):
         with self.lock:
             self.region_caps[key]=None if caps is None else dict(caps)

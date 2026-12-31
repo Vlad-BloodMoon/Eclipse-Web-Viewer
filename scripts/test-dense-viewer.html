@@ -101,6 +101,15 @@ try{
  let upView=null;
  for(let i=0;i<30;i++){await sleep(200);const v=(await stats()).view;if(v?.at?.[2]>.1){upView=v;break;}}
  if(!upView)throw Error('Camera cannot look above horizon');
+ const envChoice=el('environment-mode');envChoice.value='midday';envChoice.dispatchEvent(new Event('change'));
+ await waitFor(()=>el('environment-status').textContent.includes('Local midday'),'Local day preset');
+ envChoice.value='eep';envChoice.dispatchEvent(new Event('change'));
+ await waitFor(()=>el('environment-status').textContent.includes('Fixture shared EEP'),'Return to shared EEP');
+ el('look-moon').click();
+ let moonView=null;
+ for(let i=0;i<30;i++){await sleep(200);const v=(await stats()).view;if(v?.at?.[2]>.99&&!v.firstPerson){moonView=v;break;}}
+ if(!moonView)throw Error('Look at shared moon failed');
+
 
  result={ok:true,message:'Dense actual viewer with mock gateway, real GPU submits/readback, mesh-heavy region and distinct assets: '+JSON.stringify({cold,warm})};
 }catch(e){result={ok:false,message:String(e.stack??e)};}

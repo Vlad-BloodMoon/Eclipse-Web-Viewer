@@ -1,5 +1,5 @@
 import unittest, xml.etree.ElementTree as ET
-from environment import environment_snapshot
+from environment import environment_snapshot, parse_settings_notation
 
 def llsd(value):
     def item(v):
@@ -68,3 +68,15 @@ class EnvironmentTests(unittest.TestCase):
         self.assertIsNone(environment_snapshot(llsd({'environment':{'day_cycle':{'frames':{},'tracks':[]}}})))
         with self.assertRaises(ValueError):environment_snapshot(b'<!DOCTYPE llsd><llsd/>')
 
+
+
+    def test_authentic_default_settings_notation(self):
+        fixture=b"<? llsd/notation ?>\n{'type':'daycycle','frames':{'sky':{'type':'sky','moon_scale':r20,'moon_brightness':r0.5,'moon_id':u12345678-1234-1234-1234-123456789abc,'sun_rotation':[r0,r0,r0,r1]},'water':{'type':'water','water_fog_density':r4}},'tracks':[[{'key_keyframe':r0,'key_name':'water'}],[{'key_keyframe':r0,'key_name':'sky'}]]}"
+        out=environment_snapshot(fixture,now=0,default_asset=True)
+        self.assertEqual(out['source'],'OpenSim default day cycle')
+        self.assertEqual(out['moon_scale'],20)
+        self.assertEqual(out['moon_id'],'12345678123412341234123456789abc')
+        self.assertEqual(out['cycle']['length'],14400)
+        with self.assertRaises(ValueError):parse_settings_notation(b"<? llsd/notation ?> "+b"["*21+b"r0"+b"]"*21)
+        with self.assertRaises(ValueError):parse_settings_notation(b"<? llsd/notation ?> {'a':r0,'a':r1}")
+        with self.assertRaises(ValueError):parse_settings_notation(b"<? llsd/notation ?> r1 trailing")

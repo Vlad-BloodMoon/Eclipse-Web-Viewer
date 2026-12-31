@@ -96,12 +96,13 @@ export async function activateLive(core, callbacks) {
     return result;
   }
   let regionEnvironment=null,regionEnvironmentStart=0,lastEnvRequest=0;
+  document.querySelector('#environment-mode').addEventListener('change',()=>{requestEnvironmentAssets();objectDirty=true;});
   function requestEnvironmentAssets(){
     if(!loader?.ready)return;
-    for(const {kind,id} of environmentAssets(regionEnvironment,(performance.now()-regionEnvironmentStart)/1000,pos?.[2]??0))loader.request(kind,id,-9000);
+    for(const {kind,id} of environmentAssets(callbacks.environmentSettings(),0,pos?.[2]??0))loader.request(kind,id,-9000);
   }
   function finish(message){
-    clearTimeout(timer);regionEnvironment=null;callbacks.setEnvironment(null);
+    clearTimeout(timer);regionEnvironment=null;callbacks.setEnvironment(null);callbacks.setDefaultEnvironment(null);
     neighborWorker?.terminate();neighborWorker=null;neighborMeta.clear();neighborBusy=false;
     loader?.stop();loader=null;worker?.terminate();worker=null;workerBusy=false;arrived=false;keys.clear();flags=lastFlags=0;session=null; polling=false; login.disabled=false; logout.disabled=true;
     form.querySelectorAll('input,select').forEach(e=>e.disabled=false);
@@ -173,6 +174,7 @@ export async function activateLive(core, callbacks) {
           connection.textContent='Simulator connected';document.querySelector('.mode').textContent=region;callbacks.workspace.connection(true,region,name);loginLayer.hidden=true;callbacks.setWater(active.width,active.height,event.water);terrainInfo=event.terrain;callbacks.setTerrainTextures(terrainInfo,active.width,active.height);if(loader?.ready)for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);chatInput.disabled=false;chatSend.disabled=false;chatState.textContent='Nearby chat · channel 0';
         } else if(event.type==='region-water'){callbacks.setWater(active.width,active.height,event.water);}
         else if(event.type==='caps'){capsState=event.ready?'CAPS ready: '+(event.names.join(', ')||'no asset services advertised'):event.message;document.querySelector('#asset-status').textContent=capsState;if(!event.ready)document.querySelector('#object-summary').textContent='CAPS unavailable — see World info';if(event.ready&&loader){loader.ready=true;for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);objectDirty=true;}}
+        else if(event.type==='default-environment'){callbacks.setDefaultEnvironment(event.settings);requestEnvironmentAssets();objectDirty=true;}
         else if(event.type==='environment'){regionEnvironment=event.settings;regionEnvironmentStart=performance.now();callbacks.setEnvironment(event.settings);requestEnvironmentAssets();objectDirty=true;}
         else if(event.type==='position'){arrived=true;pos=event.position;callbacks.focusPosition(pos,active.width,active.height,event.heading);heading=lastHeading=callbacks.heading();lastTurn=performance.now();document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');}
         else if(event.type==='chat'){chatLine(event.name,event.message);}

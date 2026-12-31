@@ -15,3 +15,11 @@ export function unpackDecoded(buffer){
  return {width:w,height:h,sourceWidth:sw,sourceHeight:sh,alpha:!!a,pixels:new Uint8ClampedArray(buffer,HEADER)};
 }
 export const desiredEdge=priority=>priority<8?1024:priority<25?512:priority<70?256:128;
+
+
+// Do not read/decode/download for an "upgrade" that cannot change the image.
+export function textureUpgradeEdge(priority,plan,currentEdge){
+ if(!plan)return null;
+ const edge=Math.min(desiredEdge(priority),Math.max(plan.w,plan.h));
+ return edge>currentEdge?edge:null;
+}

@@ -1,9 +1,9 @@
 import {cameraPose,normalizeHeading} from './navigation.mjs';
 import {waterVertices} from './world-water.mjs';
-import {ENV_BYTES,ENV_WGSL,skyWGSL,waterWGSL,sampleEnvironment,packEnvironment} from './environment.mjs';
+import {ENV_BYTES,ENV_WGSL,skyWGSL,waterWGSL,localEnvironment,presetPhase,direction,packEnvironment} from './environment.mjs';
 import {litSurfaceWGSL,LIT_STRIDE,mapSlots,materialUniform} from './lit-materials.mjs';
 import {objectSurfaceWGSL,textureHasBlend} from './materials.mjs';
-import {desiredEdge} from './decoded-cache.mjs';
+import {textureUpgradeEdge} from './decoded-cache.mjs';
 import {texturePlan,mipBytes,TEXTURE_BUDGET} from './texture-budget.mjs';
 import { multiply, lookAt, perspective } from './math.mjs';
 import { dimensions, loadTerrain, sceneData } from './terrain.mjs';
@@ -29,17 +29,27 @@ async function start() {
   if (!result.ok) throw new Error('WebAssembly module missing. Build the project first.');
   const { instance } = await WebAssembly.instantiate(await result.arrayBuffer());
   const core = instance.exports;
-  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, rootWater=null, neighborWater=new Map(), liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, neighborTerrain=new Map(), textureBytes=0,environment=null,environmentStart=0,environmentTimer=0,environmentBinds=new Map(),textureDemand=new Set(),texturePriorities=new Map(),textureEvictions=0,framePending=false;
+  let count=0, buffer, span=64, objectBuffer, objectCount=0, waterBuffer, waterCount=0, rootWater=null, neighborWater=new Map(), liveHome=null, batches=[], textures=new Map(), terrainConfig=null, terrainBinding=null, neighborTerrain=new Map(), textureBytes=0,environment=null,defaultEnvironment=null,environmentStart=0,environmentTimer=0,environmentBinds=new Map(),textureDemand=new Set(),texturePriorities=new Map(),textureEvictions=0,framePending=false;
   const budget=()=>Number(document.querySelector("#texture-memory").value)*1048576;
   const envMode=()=>document.querySelector("#environment-mode").value;
   const animationRate=()=>Number(document.querySelector("#environment-rate").value);
+  const environmentChoice=document.querySelector('#environment-mode');
+  const currentAltitude=()=>avatarPosition?.[1]??liveHome?.target[1]??camera.target[1];
+  function environmentSettings(){return localEnvironment(environment,defaultEnvironment,envMode(),(performance.now()-environmentStart)/1000,currentAltitude());}
+  function updateEnvironmentLabel(){
+    const fixed=presetPhase(defaultEnvironment,envMode(),currentAltitude());
+    document.querySelector('#environment-status').textContent=fixed!==null?'Local '+envMode()+' · OpenSim default day cycle':environment?environment.source+' · local interpolated sky/water':'No usable grid environment · fallback sky/water';
+    for(const option of environmentChoice.options)if(['sunrise','midday','sunset','midnight'].includes(option.value))option.disabled=!defaultEnvironment?.cycle;
+  }
   function setEnvironment(value){
     clearInterval(environmentTimer);environment=value??null;environmentStart=performance.now();environmentBinds.clear();
-    document.querySelector("#environment-status").textContent=environment?environment.source+" · local interpolated sky/water":"No usable grid environment · fallback sky/water";
+    updateEnvironmentLabel();
     if(environment)environmentTimer=setInterval(()=>{if(!document.hidden&&alive&&!framePending&&animationRate()>0&&performance.now()-lastDraw>=1000/animationRate())invalidate();},16);
     invalidate();
   }
-  function clearAssets(){rootWater=null;neighborWater.clear();for(const key of neighborTerrain.keys())removeNeighborTerrain(key);for(const t of litBindings.values())t.buffer.destroy();litBindings.clear();for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();texturePriorities.clear();terrainConfig=null;terrainBinding=null;clearInterval(environmentTimer);environment=null;environmentBinds.clear();document.querySelector("#environment-status").textContent="Default preview";}
+  function setDefaultEnvironment(value){defaultEnvironment=value??null;updateEnvironmentLabel();invalidate();}
+  environmentChoice.addEventListener('change',()=>{updateEnvironmentLabel();invalidate();});
+  function clearAssets(){rootWater=null;neighborWater.clear();for(const key of neighborTerrain.keys())removeNeighborTerrain(key);for(const t of litBindings.values())t.buffer.destroy();litBindings.clear();for(const t of alphaBindings.values())t.buffer.destroy();alphaBindings.clear();for(const b of batches)b.buffer?.destroy();batches=[];for(const t of textures.values())t.texture.destroy();textures.clear();textureBytes=0;textureEvictions=0;textureDemand.clear();texturePriorities.clear();terrainConfig=null;terrainBinding=null;clearInterval(environmentTimer);environment=null;defaultEnvironment=null;environmentBinds.clear();document.querySelector("#environment-status").textContent="Default preview";document.querySelector("#celestial-status").textContent="";}
   function planFor(w,h,priority,old){
     const count=textures.size-(old?1:0),capacity=Math.max(count+1,textureDemand.size,1);
     const reserveEdge=capacity*128*128*4*1.34>budget()*.75?64:128;
@@ -79,7 +89,7 @@ async function start() {
     for(const a of items){
       const t=textures.get(a.kind==='data'?'data:'+a.id:a.id);if(!t||!t.reduced)continue;
       const plan=planFor(t.sw,t.sh,a.priority,t);
-      if(plan&&Math.max(plan.w,plan.h)>Math.max(t.w,t.h))upgrades.push({...a,edge:Math.min(desiredEdge(a.priority),Math.max(plan.w,plan.h))});
+      const edge=textureUpgradeEdge(a.priority,plan,Math.max(t.w,t.h));if(edge!==null)upgrades.push({...a,edge});
     }
     return upgrades.sort((a,b)=>a.priority-b.priority);
   }
@@ -197,6 +207,19 @@ async function start() {
   }
   function zoomCamera(factor){if(avatarPosition&&cameraMode==='first')return;if(avatarPosition&&cameraMode!=='free'){cameraDistance=Math.max(2,Math.min(span*6,cameraDistance*factor));applyAvatarCamera();}else camera.distance=Math.max(3,Math.min(span*6,camera.distance*factor));invalidate();}
   modeSelect.addEventListener('change',()=>setMode(modeSelect.value));
+  function focusCelestial(which){
+    if(!avatarPosition||(!environment&&!defaultEnvironment))return;
+    const settings=environmentSettings();
+    const sun=direction(settings.sun_rotation,settings.sun??[0,.8,-.6]);
+    const v=which==='moon'?direction(settings.moon_rotation,sun.map(x=>-x)):sun;
+    const mag=Math.hypot(...v);if(!mag)return;
+    const d=v.map(x=>x/mag),{yaw,pitch,distance,target}=camera;
+    const eye=[target[0]+distance*Math.cos(pitch)*Math.sin(yaw),target[1]+distance*Math.sin(pitch),target[2]+distance*Math.cos(pitch)*Math.cos(yaw)];
+    setMode('free');camera.yaw=Math.atan2(-d[0],-d[2]);camera.pitch=Math.max(-1.55,Math.min(1.55,-Math.asin(d[1])));
+    camera.target=eye.map((x,i)=>x+d[i]*distance);invalidate();
+  }
+  document.querySelector('#look-moon').addEventListener('click',()=>focusCelestial('moon'));
+  document.querySelector('#look-sun').addEventListener('click',()=>focusCelestial('sun'));
   const input=document.querySelector('#file');
   const widthInput=document.querySelector('#region-width');
   const sampleButton=document.querySelector('#sample');
@@ -400,9 +423,15 @@ async function start() {
     device.queue.writeBuffer(uniforms,0,multiply(perspective(Math.PI/3,width/height,Math.max(0.1,camera.distance/10000),Math.max(waterCount?10000:1000,camera.distance+span*4)),lookAt(eye,target)));
     const cp=Math.cos(pitch),sp=Math.sin(pitch),sy=Math.sin(yaw),cy=Math.cos(yaw);
     const seconds=(performance.now()-environmentStart)/1000;
-    const settings=sampleEnvironment(environment,seconds,liveHome?liveHome.target[1]-1:target[1]);
+    const settings=environmentSettings();
     const cloudView=textures.get('data:'+settings.cloud_id)?.view,normalView=textures.get('data:'+settings.normal_map)?.view;
     const sunView=textures.get(settings.sun_id)?.view,moonView=textures.get(settings.moon_id)?.view;
+    if(environment||defaultEnvironment){
+      const sun=direction(settings.sun_rotation,settings.sun??[0,.8,-.6]),moon=direction(settings.moon_rotation,sun.map(x=>-x));
+      const elevation=d=>Math.round(Math.asin(Math.max(-1,Math.min(1,d[1])))*180/Math.PI);
+      const note='Sun '+elevation(sun)+'° · Moon '+elevation(moon)+'° · '+(settings.moon_id?(moonView?'grid moon texture loaded':'grid moon texture pending/unavailable'):'no moon texture ID');
+      const el=document.querySelector('#celestial-status');if(el.textContent!==note)el.textContent=note;
+    }
     device.queue.writeBuffer(envUniform,0,packEnvironment(settings,[-cp*sy,-sp,-cp*cy,width/height,cy,0,-sy,0,-sp*sy,cp,-sp*cy,0,...eye,0],seconds,!!cloudView,!!normalView,!!sunView,!!moonView,envMode()==="compatible"));
     const encoder=device.createCommandEncoder();
     const colorView=context.getCurrentTexture().createView();
@@ -481,7 +510,8 @@ async function start() {
   });
   sampleButton.addEventListener('click',()=>{try{showFixture();invalidate();}catch(e){status.textContent=e.message;}});
   reset.disabled=false;
-  const liveReady=await activateLive(core,{viewState,uploadScene,uploadObjects,uploadNeighborTerrain,removeNeighborTerrain,setWater,setNeighborWater,removeNeighborWater,setEnvironment,setTexture,setTextureDemand,canAdmitTexture,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>avatarHeading,turnAvatar,invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;avatarPosition=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
+  updateEnvironmentLabel();
+  const liveReady=await activateLive(core,{viewState,uploadScene,uploadObjects,uploadNeighborTerrain,removeNeighborTerrain,setWater,setNeighborWater,removeNeighborWater,setEnvironment,setDefaultEnvironment,environmentSettings,setTexture,setTextureDemand,canAdmitTexture,textureStats,setTerrainTextures,focusPosition,trackPosition,workspace,heading:()=>avatarHeading,turnAvatar,invalidate,setOfflineControls(enabled){input.disabled=!enabled;sampleButton.disabled=!enabled;widthInput.disabled=!enabled;},clearScene(){clearAssets();buffer?.destroy();buffer=null;count=0;objectBuffer?.destroy();objectBuffer=null;objectCount=0;waterBuffer?.destroy();waterBuffer=null;waterCount=0;liveHome=null;avatarPosition=null;document.querySelector('#object-summary').textContent='Waiting for objects';document.querySelector('#objects').textContent='Waiting for objects';document.querySelector('#status').textContent='Receiving real world data from the simulator.';document.querySelector('#source').textContent='Waiting for live terrain';document.querySelector('#geometry').textContent='Waiting for packets';document.querySelector('#elevation').textContent='Pending';document.querySelector('#region').textContent='Pending';invalidate();}});
   if(!liveReady)showFixture();
   invalidate();
   document.querySelector('#boot-layer').hidden=true;
