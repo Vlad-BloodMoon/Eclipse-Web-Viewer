@@ -142,7 +142,7 @@ class Tests(unittest.TestCase):
     def test_real_http_xmlrpc_udp_and_logout(self):
         agent,session=uuid.uuid4(),uuid.uuid4()
         sim=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);sim.bind(('127.0.0.1',0));sim.settimeout(.2)
-        simport=sim.getsockname()[1];neighbor_port=simport+1 if simport<65535 else simport-1;seeded=threading.Event(); asset_id=uuid.uuid4(); seen=set();control_updates=[];stop=threading.Event();errors=[]
+        simport=sim.getsockname()[1];neighbor=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);neighbor.bind(('127.0.0.1',0));neighbor.settimeout(.2);neighbor_port=neighbor.getsockname()[1];child_seen=set();child_seeded=threading.Event();seeded=threading.Event(); asset_id=uuid.uuid4(); seen=set();control_updates=[];stop=threading.Event();errors=[]
         # Separate HTTP server models OpenSimulator CAPS; scene updates
         # are withheld until the seed request arrives, as in recent OpenSim.
         image=io.BytesIO(); Image.new('RGB',(16,16),(220,190,130)).save(image,format='JPEG2000')
@@ -162,6 +162,10 @@ class Tests(unittest.TestCase):
                         self.output(response(1,*events),'application/llsd+xml')
                     else:
                         self.send_response(502);self.send_header('Content-Length','0');self.end_headers()
+                    return
+                if self.path=='/child-secret':
+                    child_seeded.set()
+                    self.output(b'<llsd><map/></llsd>','application/llsd+xml')
                     return
                 if self.path!='/seed' or b'GetTexture' not in raw or b'GetMesh2' not in raw or b'EventQueueGet' not in raw:
                     self.send_error(400);return
@@ -215,12 +219,42 @@ class Tests(unittest.TestCase):
                         return
             except Exception as e:errors.append(str(e))
         thread=threading.Thread(target=mock_sim,daemon=True);thread.start()
+        def mock_neighbor():
+            seq=100
+            def send(addr,msg,body,reliable=False):
+                nonlocal seq
+                seq+=1;neighbor.sendto(udp.frame(msg,body,seq,reliable),addr)
+            try:
+                while not stop.is_set():
+                    try: data,addr=neighbor.recvfrom(65535)
+                    except socket.timeout:continue
+                    flags,s,msg,body,_=udp.parse(data)
+                    child_seen.add(msg)
+                    if flags&udp.RELIABLE:send(addr,udp.PACKET_ACK,b'\x01'+struct.pack('<I',s))
+                    if msg==udp.USE_CIRCUIT:
+                        assert body==struct.pack('<I',123)+session.bytes+agent.bytes
+                        name=b'Neighbor Region\0'
+                        handshake=struct.pack('<IBB',0,13,len(name))+name+uuid.uuid4().bytes+b'\0'+struct.pack('<f',22.)
+                        send(addr,udp.HANDSHAKE,handshake,True)
+                    elif msg==udp.HANDSHAKE_REPLY:
+                        assert child_seeded.wait(3),'No neighbor seed negotiation'
+                        fixture=patch_fixture()
+                        send(addr,udp.LAYER_DATA,bytes([76])+struct.pack('<H',len(fixture))+fixture,True)
+                        send(addr,('high',12),b'neighbor fixture',True)
+                        # Must not update root avatar position.
+                        send(addr,udp.MOVEMENT_COMPLETE,agent.bytes+session.bytes+struct.pack('<3f',999.,999.,999.),True)
+                    elif msg==udp.AGENT_UPDATE:
+                        assert struct.unpack_from('<I',body,len(body)-5)[0]==0
+                    elif msg in (udp.MOVEMENT,udp.LOGOUT):
+                        raise AssertionError('Root-only packet to neighbor')
+            except Exception as e:errors.append(str(e))
+        child_thread=threading.Thread(target=mock_neighbor,daemon=True);child_thread.start()
         login=SimpleXMLRPCServer(('127.0.0.1',0),logRequests=False)
         def handle(params):
             assert params['first']=='Test' and params['last']=='Resident'
             assert params['start']=='uri:Mock Region&128&128&25'
             assert params['passwd']=='$1$'+hashlib.md5(b'synthetic-password').hexdigest()
-            return dict(login='true',sim_ip='127.0.0.1',sim_port=simport,agent_id=str(agent),session_id=str(session),circuit_code=123,region_size_x=512,region_size_y=256,seed_capability=caporigin+'/seed')
+            return dict(login='true',sim_ip='127.0.0.1',sim_port=simport,agent_id=str(agent),session_id=str(session),circuit_code=123,region_x=512,region_y=2048,region_size_x=512,region_size_y=256,seed_capability=caporigin+'/seed')
         login.register_function(handle,'login_to_simulator')
         lt=threading.Thread(target=login.serve_forever,daemon=True);lt.start()
         config=gateway.parse_config(['--no-asset-cache','--login-uri','http://127.0.0.1:'+str(login.server_address[1])+'/', '--sim-ip','127.0.0.1','--port-range',f'{simport}-{simport}','--port-range',f'{neighbor_port}-{neighbor_port}','--caps-origin',caporigin,'--port','0'])
@@ -267,6 +301,32 @@ class Tests(unittest.TestCase):
                 self.assertNotIn('child-secret',json.dumps(state))
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':64},token=token)[0],200)
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1024},token=token)[0],200)
+                neighbor_events=[];deadline=time.monotonic()+6
+                while time.monotonic()<deadline:
+                    _,state=call('GET','/api/events',token=token)
+                    neighbor_events.extend(e for e in state['events'] if e['type'].startswith('neighbor-'))
+                    if state['regionDiscovery']['ready']==1 and any(e['type']=='neighbor-objects' for e in neighbor_events):break
+                    time.sleep(.05)
+                self.assertTrue(child_seeded.is_set())
+                self.assertEqual(state['regionDiscovery']['ready'],1)
+                metadata=next(e for e in neighbor_events if e['type']=='neighbor-region')
+                self.assertEqual(metadata['offset'],[512,0])
+                self.assertEqual(metadata['name'],'Neighbor Region')
+                self.assertEqual(metadata['water'],22.)
+                self.assertEqual(metadata['regionKey'],'0000040000000800')
+                self.assertEqual(base64.b64decode(next(e for e in neighbor_events if e['type']=='neighbor-terrain')['data']),patch_fixture())
+                self.assertEqual(base64.b64decode(next(e for e in neighbor_events if e['type']=='neighbor-objects')['data']),b'neighbor fixture')
+                self.assertEqual(server.session.position,(128.,128.,25.))
+                self.assertIn(udp.USE_CIRCUIT,child_seen)
+                self.assertNotIn(udp.MOVEMENT,child_seen)
+                self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':64},token=token)[0],200)
+                deadline=time.monotonic()+3;removed=False
+                while time.monotonic()<deadline:
+                    _,state=call('GET','/api/events',token=token)
+                    removed |= any(e['type']=='neighbor-remove' for e in state['events'])
+                    if removed and state['regionDiscovery']['active']==0:break
+                    time.sleep(.05)
+                self.assertTrue(removed);self.assertEqual(state['regionDiscovery']['active'],0)
                 self.assertEqual(call('POST','/api/view',{'eye':[80,90,25],'at':[0,1,0],'far':1025},token=token)[0],400)
                 self.assertEqual(Image.open(io.BytesIO(asset('texture'))).convert('RGBA').getpixel((0,0)),(220,190,130,255))
                 self.assertEqual(asset('mesh'),b'mesh fixture');self.assertEqual(server.session.assets.metrics()['downloads'],2)
@@ -293,6 +353,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(call('POST','/api/logout',token=token)[0],200)
                 thread.join(timeout=3)
                 self.assertIn(udp.LOGOUT,seen)
+                self.assertNotIn(udp.LOGOUT,child_seen)
                 server.session.eq_thread.join(timeout=2)
                 self.assertFalse(server.session.eq_thread.is_alive())
                 self.assertIn(udp.HANDSHAKE_REPLY,seen)
@@ -300,7 +361,7 @@ class Tests(unittest.TestCase):
             finally:
                 if server.session:server.session.stop.set();server.session.thread.join(timeout=3)
                 server.shutdown();server.server_close();stop.set()
-                thread.join(timeout=1);sim.close();login.shutdown();login.server_close();caps.shutdown();caps.server_close()
+                thread.join(timeout=1);child_thread.join(timeout=1);neighbor.close();sim.close();login.shutdown();login.server_close();caps.shutdown();caps.server_close()
 
 if __name__=='__main__': unittest.main()
 
