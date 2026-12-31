@@ -1,5 +1,7 @@
 # Reprise Eclipse — état au 31 décembre 2026
 
+> **Candidat actuel : [dev/alpha21-pilot](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/tree/dev/alpha21-pilot)**, commit `cd0a489a05513af7aa3bb6e5e717afd041d6d328`, [CI de livraison 52971950503](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52971950503). Alpha 20 reste la dernière installation confirmée ; vérifier le statut CI et la recette avant toute affirmation. Reprendre le HANDOFF de la branche candidate.
+
 ## Nouveau chantier interne — après le constat Alpha 20
 **Cause concrète reproduite :** livraison des meshes à la scène crashait sur les slots LLSD NoGeometry (null) car le test de f.normals était hors garde f. Asset résident et file vide alors que la géométrie n'a jamais été envoyée au worker. Correctif et test LLSD/transfer/render passés localement, diagnostic et récupération bornée, protection de surface LOD, suppression de la démo avant splash. [Branche fix/alpha21-mesh-delivery](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/tree/fix/alpha21-mesh-delivery) commit a7dd4ea66b7c03773b84b09263998ba89538c278, [CI 52970917014](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52970917014) en attente à l'écriture. Lire son MESH-DELIVERY-ALPHA21.md et vérifier la CI puis reprendre ce code, pas recommencer sur Alpha 20. Cause compatible avec le château absent mais preuve live à obtenir après un lot consolidé. Rien déployé ; Alpha 20 installée et non validée.
 
