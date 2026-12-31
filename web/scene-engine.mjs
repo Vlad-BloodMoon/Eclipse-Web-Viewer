@@ -46,7 +46,7 @@ export class SceneEngine {
    if(!this.dirty&&!force)return {type:'idle',received:this.received()};
    this.dirty=false;const start=performance.now();
    const requests=new Map(),store=this.combined(opts.agent),items=mapEntities(store);
-   const result=buildTexturedObjects(store,opts.width,opts.height,{...opts,primCore:this.primCore,meshes:this.meshes,legacy:this.legacy,pbr:this.pbr,sculpts:this.sculpts,sculptGeometry:this.sculptGeometry,request(kind,id,priority,region){const key=kind+id,old=requests.get(key);if(!old||priority<old.priority)requests.set(key,{kind,id,priority,...(region?{region}: {})});}});
+   const result=buildTexturedObjects(store,opts.width,opts.height,{...opts,completeScene:true,primCore:this.primCore,meshes:this.meshes,legacy:this.legacy,pbr:this.pbr,sculpts:this.sculpts,sculptGeometry:this.sculptGeometry,request(kind,id,priority,region){const key=kind+id,old=requests.get(key);if(!old||priority<old.priority)requests.set(key,{kind,id,priority,...(region?{region}: {})});}});
    const next=new Map(),transfer=[];
    for(const batch of result.batches){
       const old=this.previous.get(batch.id),verts=batch.vertices;
@@ -59,8 +59,3 @@ export class SceneEngine {
    return {type:'scene',result,items,requests:[...requests.values()].sort((a,b)=>a.priority-b.priority),received:this.objects.items.size,buildMs:Math.round(performance.now()-start),transfer};
  }
 }
-
-
-
-
-

@@ -10,7 +10,7 @@ export async function loadGridWelcome(doc=document,origin=location.origin,reques
     const response=await request('./api/grid-info',{cache:'no-store'});
     if(!response.ok)throw Error('Grid information unavailable');
     const info=await response.json();
-    if(typeof info.gridname==='string'&&info.gridname.trim())node('grid-name').textContent=info.gridname.slice(0,128);
+    if(typeof info.gridname==='string'&&info.gridname.trim()){node('grid-name').textContent=info.gridname.slice(0,128);const label=node('login-uri');if(label)label.textContent=info.gridname.slice(0,128);}
     for(const key of ['register','password','help']){
       const url=safeGridUrl(info[key]);if(!url)continue;
       const link=node('grid-'+key);link.href=url.href;link.hidden=false;

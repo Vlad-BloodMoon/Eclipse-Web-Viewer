@@ -11,7 +11,7 @@ from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,RA
 MAX_RESPONSE=2*1024*1024
 MAX_REGION=2048
 MAX_EVENTS=4096
-VERSION='world-alpha-17'
+VERSION='world-alpha-18'
 
 class GatewayError(Exception): pass
 
@@ -575,9 +575,3 @@ def main():
         server.server_close()
 
 if __name__=='__main__': main()
-
-
-
-
-
-

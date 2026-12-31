@@ -304,3 +304,23 @@ console.log('Decoded image cache record and bounds passed');
  loader.stop();
  console.log('Region hints route a missing asset to an untried granted region without repeated permanent misses');
 }
+
+{
+ const rejected=new AssetLoader({},()=>{},()=>{},1,false,null,{canAdmitTexture:()=>false});
+ rejected.ready=true;let attempts=0;
+ rejected.fetch=async(kind,id)=>{attempts++;if(kind==='mesh'){rejected.map(kind).set(id,true);return;}throw Error('Local GPU texture budget reached');};
+ for(let i=0;i<24;i++){
+   rejected.beginFrame();rejected.request('texture',ids[0]);if(i%2)rejected.request('mesh',ids[1]);rejected.endFrame();
+   await new Promise(r=>setImmediate(r));
+ }
+ assert.equal(attempts,2); // one texture and one mesh; no repeat on changed visible demand.
+ rejected.stop();
+}
+{
+ const result=buildTexturedObjects(store,256,256,{meshes:new Map([['abc',decoded]]),limit:0,completeScene:true});
+ assert.equal(result.meshCount,1);assert.equal(result.budgetDeferred,0);assert(result.softOverrun>0);
+ const {parseAvatarName}=await import('../web/live.mjs');
+ assert.deepEqual(parseAvatarName('  Jolie   Candy  '),{first:'Jolie',last:'Candy'});
+ assert.throws(()=>parseAvatarName('Jolie'));
+}
+console.log('Alpha 18: budget failures do not churn decoded assets; minimum real LOD and full avatar name passed');

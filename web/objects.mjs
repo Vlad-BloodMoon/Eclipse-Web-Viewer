@@ -186,8 +186,8 @@ export function planarUV(p,n,scale){
  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
  return [.5+2*dot(b,v),.5-2*dot(t,v)];
 }
-export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),legacy=new Map(),pbr=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),primCore=null,limit=240000}={}){
- const groups=new Map(),alphaGroups=new Set(),batchInfo=new Map(),legacyReady=new Set(),pbrReady=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
+export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),legacy=new Map(),pbr=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),primCore=null,limit=240000,completeScene=false}={}){
+ const groups=new Map(),alphaGroups=new Set(),batchInfo=new Map(),legacyReady=new Set(),pbrReady=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let softOverrun=0,specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
  const order=[];
  for(const o of store.items.values()){
    const t=world(o,store.items);if(!t)continue;
@@ -215,7 +215,8 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
  const meshBudget=Math.floor(limit*.55);
  const white={id:'',color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0,fullbright:false};
  for(const {o,t,priority,distance,geom:primitive} of order){
-  const requestHere=(kind,id,priority)=>request(kind,id,priority,o.regionKey);
+  const requested=new Map();
+  const requestHere=(kind,id,priority)=>{const key=kind+id;if((requested.get(key)??Infinity)<=priority)return;requested.set(key,priority);request(kind,id,priority,o.regionKey);};
   const av=o.pcode===47;if(av){avatars++;if(!markers)continue;}else if(o.pcode!==9||o.state){skipped++;continue;}
   let loaded=o.meshId?meshes.get(o.meshId):null;
   if(o.meshId&&!loaded&&!meshes.has(o.meshId)){
@@ -227,10 +228,11 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     const preferred=angular>.13?0:angular>.045?1:angular>.015?2:3;
     const available=Math.min(limit-triangles,meshBudget-meshTriangles);
     const preferredLevels=levels.slice(Math.min(preferred,levels.length-1)),share=available/Math.max(1,remainingMeshes--),fair=Math.min(available,Math.max(1024,share*3,angular>.13?meshBudget*.12:0));
-    const chosen=preferredLevels.find(level=>level.triangles<=fair)
+    let chosen=preferredLevels.find(level=>level.triangles<=fair)
        ??levels.find(level=>level.triangles<=fair)
        ??preferredLevels.find(level=>level.triangles<=available)
        ??levels.find(level=>level.triangles<=available);
+    if(!chosen&&completeScene)chosen=levels.reduce((a,b)=>a.triangles<=b.triangles?a:b);
     if(!chosen){budgetDeferred++;skipped++;continue;}
     if(chosen!==loaded)lodReduced++;
     loaded=chosen;
@@ -245,7 +247,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
       if(!m)break;
       if(m.triangles<=fair||i===0&&m.triangles<=available){loaded=m;break;}
     }
-    if(!loaded&&primCore.volume(o.form,0)){budgetDeferred++;skipped++;continue;}
+    if(!loaded&&primCore.volume(o.form,0)){if(completeScene)loaded=primCore.volume(o.form,0);else{budgetDeferred++;skipped++;continue;}}
   }
   if(o.sculptId){
    const image=sculpts.get(o.sculptId);
@@ -277,7 +279,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    }
   }
   const total=pieces.reduce((sum,piece)=>sum+(piece.mesh?.indices.length??3)/3,0);
-  if(triangles+total>limit){budgetDeferred++;skipped++;continue;}
+  if(triangles+total>limit){if(!completeScene){budgetDeferred++;skipped++;continue;}softOverrun++;}
   const before=triangles;
   const scale=av?[.55,.55,1.75]:o.scale;
   const [rx,ry,rz]=[rotate(t.rot,[scale[0],0,0]),rotate(t.rot,[0,scale[1],0]),rotate(t.rot,[0,0,scale[2]])];
@@ -306,7 +308,7 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    if(color[3]<.995&&policy.mode!==5&&policy.mode!==6)alphaGroups.add(id);
    const indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
    const n=indices?.length??3;
-   let arr=groups.get(id);if(!arr){if(groups.size>=1024){materialDeferred++;continue;}arr=[];groups.set(id,arr);batchInfo.set(id,{textureId:texture,alphaMode:policy.mode,alphaCutoff:policy.cutoff,litMaterial,stride:litMaterial?LIT_STRIDE:9});}
+   let arr=groups.get(id);if(!arr){if(groups.size>=1024&&!completeScene){materialDeferred++;continue;}arr=[];groups.set(id,arr);batchInfo.set(id,{textureId:texture,alphaMode:policy.mode,alphaCutoff:policy.cutoff,litMaterial,stride:litMaterial?LIT_STRIDE:9});}
    if(texture)hasTexture=true;else hasSolid=true;
    if(!av&&!proxy&&(f.bump||f.shiny||f.glow||f.texgen)&&!specialSeen.has(piece.face)){specialSeen.add(piece.face);specialFaces++;}
    const co=Math.cos(f.rotation),si=Math.sin(f.rotation),[red,green,blue,opacity]=color;
@@ -345,13 +347,5 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
   }
   if(drawn){rendered++;if(!av&&!proxy){if(hasTexture&&hasSolid)mixedObjects++;else if(hasTexture)texturedObjects++;else if(hasSolid)solidObjects++;}if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else if(loaded.primitive)primCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
  }
- return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
+ return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,softOverrun,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }
-
-
-
-
-
-
-
-

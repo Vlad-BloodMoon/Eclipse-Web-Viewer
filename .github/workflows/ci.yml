@@ -50,17 +50,17 @@ jobs:
         run: |
           for script in deploy/update-bloodmoon-pilot.sh deploy/rollback-bloodmoon-pilot.sh; do bash -n "$script"; done
           mkdir -p pilot-artifact
-          tar -czf pilot-artifact/eclipse-alpha17-server.tar.gz dist gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py gateway/neighbor_circuits.py deploy
-          tar -tzf pilot-artifact/eclipse-alpha17-server.tar.gz > /tmp/eclipse-pilot-files.txt
+          tar -czf pilot-artifact/eclipse-alpha18-server.tar.gz dist gateway/gateway.py gateway/assets.py gateway/environment.py gateway/relay.py gateway/lludp.py gateway/regions.py gateway/event_queue.py gateway/neighbor_circuits.py deploy
+          tar -tzf pilot-artifact/eclipse-alpha18-server.tar.gz > /tmp/eclipse-pilot-files.txt
           for path in dist/index.html dist/eclipse_core.wasm dist/world-water.mjs dist/neighbor-terrain-worker.mjs dist/grid-welcome.mjs gateway/neighbor_circuits.py deploy/update-bloodmoon-pilot.sh deploy/rollback-bloodmoon-pilot.sh; do
             grep -Fxq "$path" /tmp/eclipse-pilot-files.txt
           done
-          cp deploy/ALPHA17-TEST.md pilot-artifact/
+          cp deploy/ALPHA18-TEST.md pilot-artifact/
           printf '%s\n' "$GITHUB_SHA" > pilot-artifact/COMMIT.txt
-          (cd pilot-artifact; sha256sum eclipse-alpha17-server.tar.gz > SHA256SUMS)
+          (cd pilot-artifact; sha256sum eclipse-alpha18-server.tar.gz > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: eclipse-alpha17-bloodmoon-pilot
+          name: eclipse-alpha18-bloodmoon-pilot
           path: pilot-artifact/
           retention-days: 7
       - uses: actions/upload-artifact@v4
@@ -75,8 +75,3 @@ jobs:
       - uses: actions/checkout@v4
       - name: Render object material alpha fixtures in Chrome (software WebGPU)
         run: python3 scripts/test-webgpu-materials.py
-
-
-
-
-

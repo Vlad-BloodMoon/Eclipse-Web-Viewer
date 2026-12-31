@@ -104,7 +104,7 @@ export function decodePbrMaterial(bytes){
 }
 
 export class AssetLoader {
- constructor(auth,onChange,onTexture,concurrency=4,rawTextures=false,cacheScope=null,settings={}){this.disk=rawTextures&&cacheScope&&typeof indexedDB!=='undefined'?new LocalAssetCache(cacheScope,settings.cacheMiB):null;this.rawTextures=rawTextures;this.decoder=rawTextures?new TextureDecoder(settings.workers):null;this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(rawTextures?6:4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.materialBytes=0;this.resident=new Map();this.localDeferred=new Set();this.negative=new Map();this.lastDemand=new Set();this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.dataTextures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.requestedSince=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();this.bodyMs=0;this.bodyCount=0;this.materialDecodeMs=0;this.materialDecodeCount=0;this.jobLimit=this.concurrency+(rawTextures?this.decoder.lanes.length*2:0);this.networkActive=0;this.networkWait=[];this.rawInflight=new Map();this.rawMemory=new Map();this.rawPersisted=new Set();this.rawReuse=0;this.rawBytes=0;this.decodedHits=0;this.upgrades=0;this.upgradeCandidates=[];this.upgradeAttempts=new Map();this.upgrading=false;}
+ constructor(auth,onChange,onTexture,concurrency=4,rawTextures=false,cacheScope=null,settings={}){this.disk=rawTextures&&cacheScope&&typeof indexedDB!=='undefined'?new LocalAssetCache(cacheScope,settings.cacheMiB):null;this.rawTextures=rawTextures;this.decoder=rawTextures?new TextureDecoder(settings.workers):null;this.auth=auth;this.onChange=onChange;this.onTexture=onTexture;this.concurrency=Math.max(1,Math.min(rawTextures?6:4,concurrency));this.meshBytes=0;this.sculptBytes=0;this.materialBytes=0;this.resident=new Map();this.localDeferred=new Set();this.deferredRequirements=new Map();this.settings=settings;this.negative=new Map();this.lastDemand=new Set();this.meshes=new Map();this.sculpts=new Map();this.textures=new Map();this.dataTextures=new Map();this.legacy=new Map();this.pbr=new Map();this.queue=new Map();this.pending=new Set();this.active=0;this.closed=false;this.failures=0;this.ready=false;this.abort=new AbortController();this.scheduled=false;this.frame=0;this.inflight=new Map();this.desired=new Map();this.requestedSince=new Map();this.retrying=new Map();this.retried=new Set();this.pauseUntil=0;this.pauseTimer=0;this.busyCount=0;this.failureTypes=new Map();this.bodyMs=0;this.bodyCount=0;this.materialDecodeMs=0;this.materialDecodeCount=0;this.jobLimit=this.concurrency+(rawTextures?this.decoder.lanes.length*2:0);this.networkActive=0;this.networkWait=[];this.rawInflight=new Map();this.rawMemory=new Map();this.rawPersisted=new Set();this.rawReuse=0;this.rawBytes=0;this.decodedHits=0;this.upgrades=0;this.upgradeCandidates=[];this.upgradeAttempts=new Map();this.upgrading=false;}
  map(kind){return kind==='mesh'?this.meshes:kind==='sculpt'?this.sculpts:kind==='legacy'?this.legacy:kind==='pbr'?this.pbr:kind==='data'?this.dataTextures:this.textures;}
  request(kind,id,priority=0,region=null){
    if(!this.ready||this.closed||!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id))return;
@@ -127,10 +127,20 @@ export class AssetLoader {
    this.pending.add(key);this.queue.set(key,{kind,id,key,priority,frame:this.frame});
    this.schedule();
  }
- beginFrame(){this.frame++;this.desired.clear();for(const key of this.queue.keys())this.pending.delete(key);this.queue.clear();}
+ beginFrame(){this.frame++;this.desired.clear();}
  endFrame(){for(const [key,item] of this.queue){if(item.frame!==this.frame){this.queue.delete(key);this.pending.delete(key);}}
    const demandChanged=this.desired.size!==this.lastDemand.size||[...this.desired.keys()].some(k=>!this.lastDemand.has(k));
-   if(demandChanged){for(const key of this.localDeferred){this.localDeferred.delete(key);const want=this.desired.get(key);if(want)this.request(want.kind,want.id,want.priority,want.region);}}
+   for(const key of this.localDeferred){
+     const want=this.desired.get(key),required=this.deferredRequirements.get(key);
+     if(!want){this.localDeferred.delete(key);this.deferredRequirements.delete(key);continue;}
+     let retry=demandChanged;
+     if(required?.field){
+       let available=required.limit-this[required.field];
+       for(const [residentKey,entry] of this.resident)if(entry.field===required.field&&!this.desired.has(residentKey))available+=entry.bytes;
+       retry=available>=required.bytes;
+     }else if(this.settings.canAdmitTexture)retry=this.settings.canAdmitTexture(want.kind==='data'?'data:'+want.id:want.id,want.priority);
+     if(retry){this.localDeferred.delete(key);this.deferredRequirements.delete(key);this.request(want.kind,want.id,want.priority,want.region);}
+   }
    this.lastDemand=new Set(this.desired.keys());
    for(const key of this.requestedSince.keys())if(!this.desired.has(key))this.requestedSince.delete(key);
    this.schedule();
@@ -140,7 +150,8 @@ export class AssetLoader {
  storeResident(kind,id,data,bytes){
    const field=kind==='mesh'?'meshBytes':kind==='sculpt'?'sculptBytes':'materialBytes';
    const limit=kind==='mesh'?128*1024*1024:32*1024*1024;
-   if(bytes>limit)throw Error('Local '+kind+' budget reached');
+   const budgetError=()=>Object.assign(Error('Local '+kind+' budget reached'),{requirement:{field,limit,bytes}});
+   if(bytes>limit)throw budgetError();
    if(this[field]+bytes>limit){
      for(const [key,entry] of this.resident){
        if(entry.field!==field||this.desired.has(key))continue;
@@ -148,7 +159,7 @@ export class AssetLoader {
        if(this[field]+bytes<=limit)break;
      }
    }
-   if(this[field]+bytes>limit)throw Error('Local '+kind+' budget reached');
+   if(this[field]+bytes>limit)throw budgetError();
    this[field]+=bytes;this.resident.set(kind+id,{kind,id,bytes,field});this.map(kind).set(id,data);
  }
  rememberFailure(kind,id,status,region){
@@ -193,7 +204,7 @@ export class AssetLoader {
      this.fetch(kind,id).then(()=>{this.retried.delete(key);this.negative.delete(key);}).catch(error=>{if(!this.closed){
        if(error.busy){this.busyCount++;this.pauseUntil=Math.max(this.pauseUntil,performance.now()+1200);const want=this.desired.get(key);if(want)this.queue.set(key,{...want,key,frame:this.frame});}
        else if(error.retryable&&!this.retried.has(key)){this.retried.add(key);this.retrying.set(key,setTimeout(()=>{this.retrying.delete(key);const want=this.desired.get(key);if(want&&!this.closed)this.request(want.kind,want.id,want.priority,want.region);},5000));}
-       else if(error.message?.includes('budget')){this.localDeferred.add(key);this.retried.delete(key);}
+       else if(error.message?.includes('budget')){this.localDeferred.add(key);if(error.requirement)this.deferredRequirements.set(key,error.requirement);this.retried.delete(key);}
        else{this.rememberFailure(kind,id,error.status,error.region);this.retried.delete(key);this.failures++;const reason=kind+' '+(error.status?'HTTP '+error.status:(error.materialReason??'decode/transport'));this.failureTypes.set(reason,(this.failureTypes.get(reason)??0)+1);}
      }}).finally(()=>{
        this.active--;this.inflight.delete(key);if(!this.queue.has(key))this.pending.delete(key);
@@ -260,7 +271,7 @@ export class AssetLoader {
  }
  setUpgradeCandidates(items){this.upgradeCandidates=items;this.schedule();}
  async tryUpgrade(){
-   if(!this.rawTextures||this.upgrading||this.closed)return;
+   if(!this.rawTextures||this.upgrading||this.closed||this.pending.size||this.localDeferred.size)return;
    const item=this.upgradeCandidates.find(a=>!this.upgradeAttempts.has(a.kind+a.id+':'+a.edge)&&this.map(a.kind).get(a.id)&&this.desired.has(a.kind+a.id));
    if(!item)return;
    const key=item.kind+item.id+':'+item.edge;this.upgradeAttempts.set(key,true);this.upgrading=true;
@@ -310,14 +321,5 @@ export class AssetLoader {
      try{if(!this.closed){const gpuId=kind==='data'?'data:'+id:id;const evicted=await this.onTexture(gpuId,bitmap,response.headers.get("X-Texture-Alpha")!=="opaque",this.desired.get(kind+id)?.priority??100);if(!this.closed){for(const old of evicted??[]){if(old.startsWith('data:'))this.dataTextures.delete(old.slice(5));else this.textures.delete(old);}this.map(kind).set(id,true);}}}finally{bitmap.close();}
    }
  }
- stop(){this.closed=true;for(const waiter of this.networkWait)waiter.reject(Error('Asset loader closed'));this.networkWait=[];this.rawMemory.clear();this.rawBytes=0;this.rawInflight.clear();this.rawPersisted.clear();this.upgradeCandidates=[];this.decoder?.stop();this.disk?.stop();clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.requestedSince.clear();this.resident.clear();this.localDeferred.clear();this.negative.clear();this.lastDemand.clear();this.retried.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();this.dataTextures.clear();this.legacy.clear();this.pbr.clear();}
+ stop(){this.closed=true;for(const waiter of this.networkWait)waiter.reject(Error('Asset loader closed'));this.networkWait=[];this.rawMemory.clear();this.rawBytes=0;this.rawInflight.clear();this.rawPersisted.clear();this.upgradeCandidates=[];this.decoder?.stop();this.disk?.stop();clearTimeout(this.pauseTimer);this.abort.abort();this.queue.clear();this.pending.clear();this.inflight.clear();for(const timer of this.retrying.values())clearTimeout(timer);this.retrying.clear();this.desired.clear();this.requestedSince.clear();this.resident.clear();this.localDeferred.clear();this.deferredRequirements.clear();this.negative.clear();this.lastDemand.clear();this.retried.clear();this.sculpts.clear();this.meshes.clear();this.textures.clear();this.dataTextures.clear();this.legacy.clear();this.pbr.clear();}
 }
-
-
-
-
-
-
-
-
-

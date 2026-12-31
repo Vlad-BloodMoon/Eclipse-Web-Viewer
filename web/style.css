@@ -13,3 +13,16 @@ main{flex:1;display:flex;min-height:0;overflow:hidden}.viewport{position:relativ
 @media(max-width:850px){.brand h1 span,.mode{display:none}.topbar{gap:4px}#menu-bar{overflow:visible}.menu-title{padding:0 6px;font-size:11px}.menu-items{min-width:180px}.location-bar{gap:7px}.floating{max-width:calc(100% - 24px)}#prefs,#help-panel{left:12px}aside{width:230px}#camera-panel{right:12px;bottom:190px}}
 
 .menu-items.align-right{left:auto;right:0}
+
+
+/* Dedicated login surface: the grid owns the welcome area. */
+#login-layer{position:fixed;inset:0;z-index:100;padding:0;background:#111b29}
+.login-card{gap:0;min-height:100%;height:100%}
+.grid-splash{min-height:120px;border:0;border-radius:0;background:#192637}
+.grid-splash:has(iframe:not([hidden])) .login-brand,.grid-splash:has(iframe:not([hidden])) #grid-splash-status{display:none}
+.grid-splash:has(iframe:not([hidden])) .grid-splash-message{padding:3px 12px;font-size:11px}
+#grid-splash-frame{flex:1;min-height:0;width:100%;border:0}
+#login-layer #live{flex:none;border:0;border-top:1px solid #425066;border-radius:0;padding:14px max(16px,calc((100vw - 1200px)/2));background:#182534}
+#login-form .avatar-login{min-width:215px;flex:1.35}
+#login-uri{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
+@media(max-width:700px){#login-layer #live{padding:10px}.login-card{min-height:100%;height:auto}.grid-splash{min-height:42vh}}
