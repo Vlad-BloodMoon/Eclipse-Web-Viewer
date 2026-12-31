@@ -1,5 +1,7 @@
 # TODO — Eclipse Web Viewer
 
+**Candidat de livraison Alpha 22 : `dev/alpha22-pilot`.** CI du lot combiné 52977396531 entièrement réussie. Fixture 199,2 Mio : 1,223 s première scène, 33,965 s totalité à froid, 2,560 s à chaud / 0 requête réseau. Ancien lot navigation : 35,562 s froid, 4,227 s chaud. Tests synthétiques sur Chromium logiciel, pas mesure de BloodMoon. 40 tests Python et suites JS, WebGPU lune et navigateur navigation/presets verts. Recette réelle encore ouverte. Alpha 21 demeure installé jusqu'à confirmation. Vérifier la CI du paquet et COMMIT.txt avant toute installation.
+
 **Dernière mise à jour : 31 décembre 2026 — Alpha 21 installé, recette réelle PARTIELLE : château visible, cache chaud instantané selon le mainteneur. Branche active `dev/alpha21-pilot`.**
 **Ce fichier, [HANDOFF.md](HANDOFF.md) et [AGENTS.md](AGENTS.md) sont la source de vérité. Lire HANDOFF en premier pour les dernières mesures, priorités et procédures.**
 

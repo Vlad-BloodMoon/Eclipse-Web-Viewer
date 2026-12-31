@@ -1,5 +1,7 @@
 # Eclipse Web Viewer
 
+**Candidat de livraison Alpha 22 : `dev/alpha22-pilot`.** CI du lot combiné 52977396531 entièrement réussie. Fixture 199,2 Mio : 1,223 s première scène, 33,965 s totalité à froid, 2,560 s à chaud / 0 requête réseau. Ancien lot navigation : 35,562 s froid, 4,227 s chaud. Tests synthétiques sur Chromium logiciel, pas mesure de BloodMoon. 40 tests Python et suites JS, WebGPU lune et navigateur navigation/presets verts. Recette réelle encore ouverte. Alpha 21 demeure installé jusqu'à confirmation. Vérifier la CI du paquet et COMMIT.txt avant toute installation.
+
 **Lot interne Alpha 22 :** [env/LOD/textures](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha22-environment/ENVIRONMENT-ALPHA22.md), code `2dcd19fde98a9a02308632cd63507bafb8d8d09d`, [CI 52977396531](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52977396531). Navigation CI 52974578160 verte; lot combiné à vérifier. Alpha 21 reste installé. Cycle OpenSim par défaut authentique vérifié sur l'asset public, presets locaux, lune taille/alpha, diagnostic, hystérésis LOD et suppression requêtes texture sans gain. Tests Python/Node locaux verts ; GPU local indisponible (binaire Chromium absent), CI GPU requise. Aucun résultat de performance réelle encore.
 
 A browser-native, open-source 3D viewer for OpenSimulator. The goal is to keep rendering, geometry decoding and asset processing on the user's device, not on grid infrastructure.
