@@ -146,7 +146,7 @@ class Session:
         self.started=time.monotonic(); self.last_rx=self.started; self.last_update=0.
         self.chat=collections.deque(maxlen=8); self.cache_misses=collections.OrderedDict(); self.last_cache=0.; self.last_chat=0.
         self.controls=0; self.controls_until=0.; self.heading=0.; self.control_serial=-1; self.sent_controls=0; self.followup=False; self.arrived=False
-        self.view=None; self.handshake=False; self.movement=False; self.position=(self.width/2.,self.height/2.,25.)
+        self.water_level=None; self.view=None; self.handshake=False; self.movement=False; self.position=(self.width/2.,self.height/2.,25.)
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1024*1024); self.sock.connect(self.address); self.sock.settimeout(.1)
 
@@ -232,13 +232,18 @@ class Session:
             if name_end+21>len(body): return
             name=body[6:name_end].rstrip(b'\0').decode('utf-8','replace')[:128]
             water=struct.unpack_from('<f',body,name_end+17)[0]
+            water=water if math.isfinite(water) else None
             self.start_movement()
             if not self.handshake:
                 self.handshake=True
                 self.send(udp.HANDSHAKE_REPLY,self.agent.bytes+self.session.bytes+struct.pack('<I',2),True,True)
                 terrain=udp.region_terrain(body,name_end)
-                self.event('region',name=name,water=water if math.isfinite(water) else None,terrain=terrain)
+                self.water_level=water
+                self.event('region',name=name,water=water,terrain=terrain)
                 threading.Thread(target=self.negotiate_caps,daemon=True).start()
+            elif self.water_level!=water:
+                self.water_level=water
+                self.event('region-water',water=water)
         elif msg==udp.MOVEMENT_COMPLETE and len(body)>=44 and body[:32]==self.agent.bytes+self.session.bytes:
             pos=struct.unpack_from('<3f',body,32)
             if all(math.isfinite(v) for v in pos): self.position=pos
