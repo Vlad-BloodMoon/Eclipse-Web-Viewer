@@ -26,3 +26,5 @@ main{flex:1;display:flex;min-height:0;overflow:hidden}.viewport{position:relativ
 #login-form .avatar-login{min-width:215px;flex:1.35}
 #login-uri{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
 @media(max-width:700px){#login-layer #live{padding:10px}.login-card{min-height:100%;height:auto}.grid-splash{min-height:42vh}}
+.login-card #login-form{grid-template-columns:repeat(auto-fit,minmax(175px,1fr))}
+#login-form .avatar-login{min-width:0}

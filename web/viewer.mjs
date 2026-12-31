@@ -60,7 +60,7 @@ async function start() {
     const encoder=device.createCommandEncoder();
     for(let i=0;i<levels;i++)encoder.copyTextureToTexture({texture:t.texture,mipLevel:i+1},{texture,mipLevel:i},[Math.max(1,w>>i),Math.max(1,h>>i),1]);
     device.queue.submit([encoder.finish()]);t.texture.destroy();
-    textures.set(key,{...t,texture,view:texture.createView(),w,h,levels,bytes,reduced:true});
+    textures.set(key,{...t,texture,view:texture.createView(),binding:null,w,h,levels,bytes,reduced:true});
     textureBytes+=bytes-t.bytes;environmentBinds.clear();
     if(terrainConfig?.textures.includes(key))terrainBinding=null;
     for(const tile of neighborTerrain.values())if(tile.config?.textures?.includes(key))tile.binding=null;
