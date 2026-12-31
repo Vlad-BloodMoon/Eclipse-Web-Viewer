@@ -48,7 +48,7 @@ export async function activateLive(core, callbacks) {
   let loader=null,terrainInfo=null,capsState='Waiting for CAPS',lastView=null,lastSentView=null,viewSending=false,lastViewAttempt=0,buildMs=0;
   let lastDiagnostics=0,lastUpgradeCheck=0;
   const neighborMeta=new Map();let neighborWorker=null,neighborBusy=false,neighborGeneration=0,lastNeighborBuild=0;
-  let timer=0, worker=null, workerBusy=false, receivedObjects=0, uploadMs=0, objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
+  let timer=0, worker=null, workerBusy=false,earlyDemandReceived=false, receivedObjects=0, uploadMs=0, objectDirty=false, lastObjects=0, pos=null, name='', arrived=false, ownPosition=null;
   let controlTimer=0, serial=0, lastFlags=0, flags=0, sending=false, heading=0;const keys=new Set();
   const keyFlags={w:1,z:1,s:2,a:4,q:4,d:8,' ':16};
   function updateFlags(){flags=[...keys].reduce((a,b)=>a|Number(b.split(':').at(-1)),0);sendControls();}
@@ -100,6 +100,18 @@ export async function activateLive(core, callbacks) {
     terrainWorker.onerror=()=>{if(neighborWorker===terrainWorker){terrainWorker.terminate();neighborWorker=null;neighborBusy=false;}};
     instance.onmessage=({data})=>{
       if(session!==active||worker!==instance)return;
+      if(data.type==='demand'){
+        earlyDemandReceived=!!loader?.ready;
+        if(loader?.ready){
+          loader.beginFrame();requestEnvironmentAssets();
+          for(const id of terrainInfo?.textures??[])loader.request('texture',id,-10000);
+          for(const meta of neighborMeta.values())for(const id of meta.terrain?.textures??[])loader.request('texture',id,128,meta.regionKey);
+          for(const {kind,id,priority,region} of data.requests)loader.request(kind,id,priority,region);
+          loader.setUpgradeCandidates(callbacks.setTextureDemand([...loader.desired.values()].filter(a=>a.kind==='texture'||a.kind==='data')));
+          loader.endFrame();
+        }
+        return;
+      }
       workerBusy=false;
       if(data.type==='error'){status.textContent='Scene worker error: '+data.message;return;}
       receivedObjects=data.received;
@@ -108,7 +120,7 @@ export async function activateLive(core, callbacks) {
       const own=data.items.find(o=>o.uuid===active.agent&&o.pcode===47);
       if(own){const changed=!ownPosition||own.pos.some((v,i)=>Math.abs(v-ownPosition[i])>.05);pos=own.pos;if(changed){document.querySelector('#position').textContent=pos.map(n=>n.toFixed(1)).join(', ');callbacks.trackPosition(pos,active.width,active.height,!!flags||!!lastFlags);ownPosition=[...pos];}}
       callbacks.workspace.updateWorld({items:data.items,width:active.width,height:active.height,pos,agent:active.agent,region});
-      loader?.beginFrame();requestEnvironmentAssets();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
+      if(!earlyDemandReceived)loader?.beginFrame();earlyDemandReceived=false;requestEnvironmentAssets();for(const id of terrainInfo?.textures??[])loader?.request('texture',id,-10000);
       for(const meta of neighborMeta.values())for(const id of meta.terrain?.textures??[])loader?.request('texture',id,128,meta.regionKey);
       for(const {kind,id,priority,region} of data.requests)loader?.request(kind,id,priority,region);
       if(loader)loader.setUpgradeCandidates(callbacks.setTextureDemand([...loader.desired.values()].filter(a=>a.kind==='texture'||a.kind==='data')));
@@ -180,7 +192,7 @@ export async function activateLive(core, callbacks) {
       }
       if(worker&&!workerBusy&&arrived&&(performance.now()-lastObjects>750||result.closed)){
         const force=objectDirty;objectDirty=false;lastObjects=performance.now();workerBusy=true;
-        worker.postMessage({type:'build',force,options:{width:active.width,height:active.height,bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view,limit:Number(document.querySelector('#geometry-quality').value)}});
+        worker.postMessage({type:'build',force,earlyDemand:true,options:{width:active.width,height:active.height,bounds:bounds.checked,markers:document.querySelector('#avatar-markers').checked,agent:active.agent,position:pos,view,limit:Number(document.querySelector('#geometry-quality').value)}});
       }
       if(loader&&performance.now()-lastDiagnostics>500){
         lastDiagnostics=performance.now();

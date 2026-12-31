@@ -1,9 +1,9 @@
-import {ObjectStore,buildTexturedObjects,mapEntities} from './objects.mjs';
+import {ObjectStore,buildTexturedObjects,mapEntities,collectAssetDemand,FaceVertexCache} from './objects.mjs';
 
 // Worker-owned scene state. Exact batch comparison means unchanged static
 // buffers are not transferred or re-uploaded even when avatars move.
 export class SceneEngine {
- constructor(){this.objects=new ObjectStore();this.neighbors=new Map();this.meshes=new Map();this.legacy=new Map();this.pbr=new Map();this.sculpts=new Map();this.sculptGeometry=new Map();this.previous=new Map();this.dirty=true;}
+ constructor(){this.objects=new ObjectStore();this.neighbors=new Map();this.meshes=new Map();this.legacy=new Map();this.pbr=new Map();this.sculpts=new Map();this.sculptGeometry=new Map();this.previous=new Map();this.vertexCache=new FaceVertexCache();this.dirty=true;}
  packets(events){
    for(const e of events){
      if(e.type==='neighbor-region'){
@@ -42,11 +42,12 @@ export class SceneEngine {
  sculpt(id,data){if(data===undefined){this.sculpts.delete(id);for(const key of this.sculptGeometry.keys())if(key.startsWith(id+':'))this.sculptGeometry.delete(key);}else this.sculpts.set(id,data);this.dirty=true;}
  material(kind,id,data){const map=kind==='legacy'?this.legacy:this.pbr;if(data===undefined)map.delete(id);else map.set(id,data);this.dirty=true;}
  mesh(id,data){if(data===undefined)this.meshes.delete(id);else this.meshes.set(id,data);this.dirty=true;}
+ demand(opts){return collectAssetDemand(this.combined(opts.agent),{...opts,meshes:this.meshes,legacy:this.legacy,pbr:this.pbr});}
  build(opts,force=false){
    if(!this.dirty&&!force)return {type:'idle',received:this.received()};
    this.dirty=false;const start=performance.now();
    const requests=new Map(),store=this.combined(opts.agent),items=mapEntities(store);
-   const result=buildTexturedObjects(store,opts.width,opts.height,{...opts,completeScene:true,primCore:this.primCore,meshes:this.meshes,legacy:this.legacy,pbr:this.pbr,sculpts:this.sculpts,sculptGeometry:this.sculptGeometry,request(kind,id,priority,region){const key=kind+id,old=requests.get(key);if(!old||priority<old.priority)requests.set(key,{kind,id,priority,...(region?{region}: {})});}});
+   const result=buildTexturedObjects(store,opts.width,opts.height,{...opts,completeScene:true,vertexCache:this.vertexCache,primCore:this.primCore,meshes:this.meshes,legacy:this.legacy,pbr:this.pbr,sculpts:this.sculpts,sculptGeometry:this.sculptGeometry,request(kind,id,priority,region){const key=kind+id,old=requests.get(key);if(!old||priority<old.priority)requests.set(key,{kind,id,priority,...(region?{region}: {})});}});
    const next=new Map(),transfer=[];
    for(const batch of result.batches){
       const old=this.previous.get(batch.id),verts=batch.vertices;

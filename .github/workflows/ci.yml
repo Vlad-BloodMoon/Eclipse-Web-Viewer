@@ -1,7 +1,7 @@
 name: Web prototype CI
 on:
   push:
-    branches: [main, 'dev/eep-dome-world-next']
+    branches: [main, 'dev/eep-dome-world-next', 'perf/alpha19-pipeline']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -30,6 +30,8 @@ jobs:
           node --check web/neighbor-terrain.mjs
           node --check web/neighbor-terrain-worker.mjs
           node --check web/workspace.mjs
+          node --check web/mesh-worker.mjs
+          node --check web/mesh-client.mjs
           node scripts/test-objects.mjs
           node scripts/test-assets.mjs
           node scripts/test-math.mjs
@@ -47,6 +49,7 @@ jobs:
       - name: Verify the built viewer starts and renders its first offscreen GPU frame
         run: python3 scripts/test-webgpu-materials.py --startup
       - name: Assemble verified BloodMoon pilot candidate
+        if: github.ref_name != 'perf/alpha19-pipeline'
         run: |
           for script in deploy/update-bloodmoon-pilot.sh deploy/rollback-bloodmoon-pilot.sh; do bash -n "$script"; done
           mkdir -p pilot-artifact
@@ -59,6 +62,7 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > pilot-artifact/COMMIT.txt
           (cd pilot-artifact; sha256sum eclipse-alpha18-server.tar.gz > SHA256SUMS)
       - uses: actions/upload-artifact@v4
+        if: github.ref_name != 'perf/alpha19-pipeline'
         with:
           name: eclipse-alpha18-bloodmoon-pilot
           path: pilot-artifact/

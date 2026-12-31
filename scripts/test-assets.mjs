@@ -324,3 +324,18 @@ console.log('Decoded image cache record and bounds passed');
  assert.throws(()=>parseAvatarName('Jolie'));
 }
 console.log('Alpha 18: budget failures do not churn decoded assets; minimum real LOD and full avatar name passed');
+{
+ const {Worker}=await import('node:worker_threads');
+ const url=new URL('../web/mesh-worker.mjs',import.meta.url).href;
+ const src=`const {parentPort}=require('node:worker_threads');global.self={postMessage:(m,t)=>parentPort.postMessage(m,t)};import(${JSON.stringify(url)}).then(()=>{parentPort.on('message',data=>self.onmessage({data}));parentPort.postMessage({ready:true});});`;
+ const w=new Worker(src,{eval:true});
+ const next=()=>new Promise((resolve,reject)=>{w.once('message',resolve);w.once('error',reject);});
+ try{
+  assert((await next()).ready);
+  const buffer=raw.buffer.slice(raw.byteOffset,raw.byteOffset+raw.byteLength);
+  w.postMessage({id:42,raw:buffer},[buffer]);const {id,mesh,error}=await next();
+  assert.equal(error,undefined);assert.equal(id,42);assert.equal(mesh.triangles,decoded.triangles);
+  assert.deepEqual(mesh.faces[0].positions,decoded.faces[0].positions);assert.equal(buffer.byteLength,0);
+ }finally{await w.terminate();}
+ console.log('Mesh worker: real decoded vertex arrays identical using transferred buffer');
+}

@@ -10,6 +10,7 @@ self.onmessage=async({data})=>{
   else if(data.type==='material')engine.material(data.kind,data.id,data.material);
   else if(data.type==='sculpt')engine.sculpt(data.id,data.sculpt);
   else if(data.type==='build'){
+   if(data.earlyDemand&&(engine.dirty||data.force))self.postMessage({type:'demand',requests:engine.demand(data.options)});
    if(typeof self.location!=='undefined'){corePromise??=loadPrimCore();engine.primCore=await corePromise;}
    const message=engine.build(data.options,data.force);
    const transfer=message.transfer??[];delete message.transfer;
@@ -17,5 +18,3 @@ self.onmessage=async({data})=>{
   }
  }catch(error){self.postMessage({type:'error',message:String(error.message??error)});}
 };
-
-

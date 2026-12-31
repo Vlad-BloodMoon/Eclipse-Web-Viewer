@@ -186,9 +186,28 @@ export function planarUV(p,n,scale){
  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
  return [.5+2*dot(b,v),.5-2*dot(t,v)];
 }
-export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),legacy=new Map(),pbr=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),primCore=null,limit=240000,completeScene=false}={}){
- const groups=new Map(),alphaGroups=new Set(),batchInfo=new Map(),legacyReady=new Set(),pbrReady=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let softOverrun=0,specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
- const order=[];
+// Vertices are written straight into Float32 storage rather than retaining
+// millions of boxed JS numbers and then converting the whole scene.
+class VertexBatch {
+ constructor(){this.data=new Float32Array(256);this.length=0;}
+ reserve(n){const need=this.length+n;if(need<=this.data.length)return;const next=new Float32Array(Math.max(need,this.data.length*2));next.set(this.data.subarray(0,this.length));this.data=next;}
+ push(a,b,c,d,e,f,g,h,i,j,k,l,m,n){let at=this.length;const v=this.data;v[at++]=a;v[at++]=b;v[at++]=c;v[at++]=d;v[at++]=e;v[at++]=f;v[at++]=g;v[at++]=h;v[at++]=i;if(j!==undefined){v[at++]=j;v[at++]=k;v[at++]=l;v[at++]=m;v[at++]=n;}this.length=at;}
+ append(vertices){this.reserve(vertices.length);this.data.set(vertices,this.length);this.length+=vertices.length;}
+ finish(){return this.length===this.data.length?this.data:this.data.slice(0,this.length);}
+}
+// Cache only baked geometry; downloadable assets and the selected LOD remain
+// unchanged. This bounded LRU eliminates repeated per-triangle transforms
+// when other objects arrive or an avatar moves.
+export class FaceVertexCache {
+ constructor(maxBytes=128*1024*1024){this.maxBytes=maxBytes;this.bytes=0;this.entries=new Map();this.hits=0;this.misses=0;}
+ get(key,mesh,material,signature){const entry=this.entries.get(key);if(!entry||entry.mesh!==mesh||entry.material!==material||entry.signature!==signature){this.misses++;return null;}this.entries.delete(key);this.entries.set(key,entry);this.hits++;return entry.vertices;}
+ put(key,mesh,material,signature,vertices){const old=this.entries.get(key);if(old){this.bytes-=old.vertices.byteLength;this.entries.delete(key);}if(vertices.byteLength>this.maxBytes)return;
+  while(this.entries.size&&this.bytes+vertices.byteLength>this.maxBytes){const k=this.entries.keys().next().value;this.bytes-=this.entries.get(k).vertices.byteLength;this.entries.delete(k);}
+  this.entries.set(key,{mesh,material,signature,vertices});this.bytes+=vertices.byteLength;}
+ removeInactive(ids){for(const [key,value] of this.entries)if(!ids.has(key)){this.entries.delete(key);this.bytes-=value.vertices.byteLength;}}
+}
+function sceneOrder(store,{position=null,view=null}={}){
+ const order=[];let culled=0;
  for(const o of store.items.values()){
    const t=world(o,store.items);if(!t)continue;
    const eye=view?.eye??position,dx=eye?t.pos[0]-eye[0]:0,dy=eye?t.pos[1]-eye[1]:0,dz=eye?t.pos[2]-eye[2]:0;
@@ -198,15 +217,39 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
      if(Math.min(distance,anchorDistance)-radius>view.far){culled++;continue;}
    }
    const dot=view&&distance>0?(dx*view.at[0]+dy*view.at[1]+dz*view.at[2])/distance:1;
-   // Large nearby objects and objects in front of the camera receive assets
-   // first. Behind-camera objects still render and can be prefetched later.
-   // Projected size matters: a building further away can occupy more of
-   // the screen than a little prim next to the avatar. Bound the off-axis
-   // penalty independently of the chosen draw distance.
    const sizeWeight=Math.sqrt(Math.max(1,Math.min(16,Math.max(...o.scale)/2)));
    const priority=Math.max(0,distance-radius)/sizeWeight+(dot<-.2?80:dot<.4?28:0);
    const avatarDistance=position?Math.hypot(...t.pos.map((v,i)=>v-position[i])):distance;order.push({o,t,distance:Math.min(distance,avatarDistance),priority});
  }
+ return {order,culled};
+}
+export function collectAssetDemand(store,opts={}){
+ const {order}=sceneOrder(store,opts),requests=new Map();
+ for(const {o,priority} of order){
+  if(o.pcode!==9||o.state)continue;
+  const add=(kind,id,rank)=>{if(!/^[a-f0-9]{32}$/.test(id)||/^0+$/.test(id)||id==='5748deccf629461c9a36a35a221fe21f'||id==='8dcd4a482d3749099f78f7a9eb4ef903')return;const key=kind+id,old=requests.get(key);if(!old||rank<old.priority)requests.set(key,{kind,id,priority:rank,region:o.regionKey});};
+  if(o.meshId)add('mesh',o.meshId,priority-5);
+  if(o.sculptId)add('sculpt',o.sculptId,priority-10);
+  const loaded=opts.meshes?.get(o.meshId),faceIndices=loaded?new Set([loaded,...(loaded.alternatives??[])].flatMap(level=>level.faces.flatMap((f,i)=>f?[i]:[]))):null;
+  // Before geometry exists, the actual texture entry is the best available
+  // hint. Restrict decoded mesh demands to faces that exist in real LODs.
+  const indices=faceIndices??(o.sculptId?[0]:(o.faces??[]).map((_,i)=>i));
+  for(const i of indices){
+   const f=o.faces?.[i],pbrId=o.renderMaterials?.[i],legacyId=f?.materialId;
+   if(pbrId)add('pbr',pbrId,priority-3);else if(legacyId)add('legacy',legacyId,priority-3);
+   const pm=pbrId?opts.pbr?.get(pbrId):null,lm=!pbrId&&legacyId?opts.legacy?.get(legacyId):null;
+   if(pm){if(pm.mode!=='BLEND'||pm.baseColor[3]>=.02)add('texture',pm.base?.id,priority);}
+   else if(f?.color?.[3]>=.02)add('texture',f.id,priority);
+   if(pm||lm)for(const {key,map} of mapSlots(pm??lm))if(key)add(key.startsWith('data:')?'data':'texture',map.id,priority+4);
+  }
+  for(const id of Object.values(o.renderMaterials??{}))add('pbr',id,priority-3);
+ }
+ return [...requests.values()].sort((a,b)=>a.priority-b.priority);
+}
+
+export function buildTexturedObjects(store,width,height,{bounds=true,markers=true,agent=null,meshes=new Map(),legacy=new Map(),pbr=new Map(),request=()=>{},position=null,view=null,sculpts=new Map(),sculptGeometry=new Map(),primCore=null,limit=240000,completeScene=false,vertexCache=null}={}){
+ const activeCacheKeys=new Set(),groups=new Map(),alphaGroups=new Set(),batchInfo=new Map(),legacyReady=new Set(),pbrReady=new Set(),unsupportedShapes={},legacyMaterials=new Set(),pbrMaterials=new Set();let softOverrun=0,specialFaces=0,solidObjects=0,texturedObjects=0,mixedObjects=0,rendered=0,proxies=0,avatars=0,skipped=0,meshCount=0,triangles=0,primCount=0,culled=0,meshWaiting=0,meshUnavailable=0,sculptBounds=0,shapeBounds=0,sculptCount=0,budgetDeferred=0,meshCandidates=0,lodReduced=0,materialDeferred=0;
+ const selection=sceneOrder(store,{position,view}),order=selection.order;culled=selection.culled;
  // Render actual mesh assets before tessellated sculpties or diagnostic boxes.
  // Reserve a useful share of the scene budget for ordinary prims/sculpts.
  for(const entry of order){const o=entry.o;entry.geom=!primCore&&o.pcode===9&&!o.state?geometry(o):null;entry.rank=o.pcode===47?0:o.meshId&&meshes.get(o.meshId)?1:entry.geom||(primCore&&o.form&&!o.sculpt)||o.sculptId&&sculpts.get(o.sculptId)?2:3;}
@@ -308,9 +351,20 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
    if(color[3]<.995&&policy.mode!==5&&policy.mode!==6)alphaGroups.add(id);
    const indices=piece.mesh?.indices,positions=piece.mesh?.positions,uv=piece.mesh?.uv,verts=piece.verts;
    const n=indices?.length??3;
-   let arr=groups.get(id);if(!arr){if(groups.size>=1024&&!completeScene){materialDeferred++;continue;}arr=[];groups.set(id,arr);batchInfo.set(id,{textureId:texture,alphaMode:policy.mode,alphaCutoff:policy.cutoff,litMaterial,stride:litMaterial?LIT_STRIDE:9});}
+   let arr=groups.get(id);if(!arr){if(groups.size>=1024&&!completeScene){materialDeferred++;continue;}arr=new VertexBatch();groups.set(id,arr);batchInfo.set(id,{textureId:texture,alphaMode:policy.mode,alphaCutoff:policy.cutoff,litMaterial,stride:litMaterial?LIT_STRIDE:9});}
+   arr.reserve(n*(litMaterial?LIT_STRIDE:9));
    if(texture)hasTexture=true;else hasSolid=true;
    if(!av&&!proxy&&(f.bump||f.shiny||f.glow||f.texgen)&&!specialSeen.has(piece.face)){specialSeen.add(piece.face);specialFaces++;}
+   // Face identity, full world transform, UV/TE inputs, region origin and
+   // resolved material must all match; LOD/shape geometry uses object identity.
+   const cacheKey=vertexCache&&piece.mesh?String(o.id)+':'+piece.face:null;
+   const signature=cacheKey===null?null:JSON.stringify([width,height,t.pos,t.rot,scale,f,!!pm,!!litMaterial]);
+   if(cacheKey!==null){
+     activeCacheKeys.add(cacheKey);
+     const cached=vertexCache.get(cacheKey,piece.mesh,material,signature);
+     if(cached){arr.append(cached);triangles+=n/3;drawn=true;continue;}
+   }
+   const beginVertex=arr.length;
    const co=Math.cos(f.rotation),si=Math.sin(f.rotation),[red,green,blue,opacity]=color;
    // Legacy TE is sRGB tint, glTF baseColorFactor already linear.
    const linear=v=>v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);
@@ -344,8 +398,10 @@ export function buildTexturedObjects(store,width,height,{bounds=true,markers=tru
     }
     triangles++;drawn=true;
    }
+   if(cacheKey!==null)vertexCache.put(cacheKey,piece.mesh,material,signature,arr.data.slice(beginVertex,arr.length));
   }
   if(drawn){rendered++;if(!av&&!proxy){if(hasTexture&&hasSolid)mixedObjects++;else if(hasTexture)texturedObjects++;else if(hasSolid)solidObjects++;}if(proxy)proxies++;else if(loaded){if(loaded.sculpt)sculptCount++;else if(loaded.primitive)primCount++;else{meshCount++;meshTriangles+=triangles-before;}}else if(!av)primCount++;}
  }
- return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:new Float32Array(a),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,softOverrun,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
+ if(vertexCache)vertexCache.removeInactive(activeCacheKeys);
+ return {batches:[...groups].map(([id,a])=>({id,...batchInfo.get(id),vertices:a.finish(),hasAlpha:alphaGroups.has(id)})),rendered,solidObjects,texturedObjects,mixedObjects,unsupportedShapes,legacyMaterialCount:legacyMaterials.size,pbrMaterialCount:pbrMaterials.size,legacyMaterialReady:legacyReady.size,pbrMaterialReady:pbrReady.size,specialFaces,proxies,avatars,skipped,meshCount,primCount,triangles,culled,meshWaiting,meshUnavailable,sculptBounds,shapeBounds,sculptCount,budgetDeferred,softOverrun,meshCandidates,lodReduced,materialDeferred,errors:store.errors};
 }

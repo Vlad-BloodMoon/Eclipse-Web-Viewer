@@ -41,7 +41,8 @@ const worker=new Worker(source,{eval:true});
 const next=()=>new Promise((resolve,reject)=>{worker.once('message',resolve);worker.once('error',reject);});
 try{
  assert.equal((await next()).type,'ready');
- worker.postMessage({type:'packets',events:[packet]});worker.postMessage({type:'build',options,force:true});
+ worker.postMessage({type:'packets',events:[packet]});worker.postMessage({type:'build',options,force:true,earlyDemand:true});
+ const early=await next();assert.equal(early.type,'demand');assert(Array.isArray(early.requests));
  const result=await next();assert.equal(result.type,'scene');assert.equal(result.result.rendered,1);assert(result.result.batches[0].vertices.length>0);
  worker.postMessage({type:'build',options,force:true});assert.equal((await next()).result.batches[0].vertices,null);
 }finally{await worker.terminate();}
@@ -66,3 +67,16 @@ multi.packets([{type:'neighbor-remove',regionKey:key}]);
 assert.equal(multi.build(options).items.length,1);
 console.log('Neighbor objects use separate local IDs, linksets and real world offsets');
 
+{
+ const {FaceVertexCache,collectAssetDemand,buildTexturedObjects}=await import('../web/objects.mjs');
+ const o={id:100,pcode:9,state:0,scale:[2,2,2],pos:[10,20,25],rot:[0,0,0,1],parent:0,sculpt:true,meshId:'b'.repeat(32),faces:[{id:'a'.repeat(32),color:[1,1,1,1],su:1,sv:1,ou:0,ov:0,rotation:0}]};
+ const mesh={triangles:1,faces:[{positions:new Float32Array([0,0,0,1,0,0,0,1,0]),uv:new Float32Array([0,0,1,0,0,1]),indices:new Uint16Array([0,1,2])}]};
+ const store=new ObjectStore();store.items.set(o.id,o);
+ const cache=new FaceVertexCache(1024),options={meshes:new Map([[o.meshId,mesh]]),vertexCache:cache,completeScene:true};
+ const bake=()=>buildTexturedObjects(store,256,256,options).batches[0].vertices;
+ const initial=bake();assert.deepEqual(bake(),initial);assert.equal(cache.hits,1);
+ o.pos=[11,20,25];assert.notDeepEqual(bake(),initial);assert.equal(cache.hits,1);
+ const moved=bake();o.faces[0].ou=.2;assert.notDeepEqual(bake(),moved);
+ assert(collectAssetDemand(store,options).some(r=>r.id===o.meshId));store.items.clear();buildTexturedObjects(store,256,256,options);assert.equal(cache.bytes,0);
+ console.log('Face vertex cache: movement, texture transform, removal and early asset demand passed');
+}
