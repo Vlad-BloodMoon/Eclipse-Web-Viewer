@@ -1,5 +1,7 @@
 # AGENTS.md — Eclipse Web Viewer
 
+**Lot interne Alpha 22 :** [env/LOD/textures](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/blob/dev/alpha22-environment/ENVIRONMENT-ALPHA22.md), code `2dcd19fde98a9a02308632cd63507bafb8d8d09d`, [CI 52977396531](https://github.com/Vlad-BloodMoon/Eclipse-Web-Viewer/actions/runs/52977396531). Navigation CI 52974578160 verte; lot combiné à vérifier. Alpha 21 reste installé. Cycle OpenSim par défaut authentique vérifié sur l'asset public, presets locaux, lune taille/alpha, diagnostic, hystérésis LOD et suppression requêtes texture sans gain. Tests Python/Node locaux verts ; GPU local indisponible (binaire Chromium absent), CI GPU requise. Aucun résultat de performance réelle encore.
+
 ## Reprise
 Lire d'abord [HANDOFF.md](HANDOFF.md), [TODO.md](TODO.md), [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Vérifier HEAD GitHub de la branche active annoncée dans HANDOFF, pas main par défaut, et run CI/commit du dernier pilote. Au 31/12/2026 : dev/alpha21-pilot, Alpha 21 installé cd0a489, château visible et cache chaud instantané selon retour réel ; validation partielle. Ne jamais partir d'un ancien dossier sans contrôle. Maintenir les documents à chaque session, y compris défauts observés et prochaine action.
 
