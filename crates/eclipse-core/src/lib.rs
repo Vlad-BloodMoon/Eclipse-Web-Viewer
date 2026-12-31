@@ -34,18 +34,18 @@ thread_local! {
 
 fn valid_height(h: f32) -> bool { h.is_finite() && (-4096.0..=4096.0).contains(&h) }
 
-fn sample_axis(size: usize) -> Vec<usize> {
-    let step = (size - 1).div_ceil(MAX_GRID - 1);
+fn sample_axis(size: usize, min_step: usize) -> Vec<usize> {
+    let step = (size - 1).div_ceil(MAX_GRID - 1).max(min_step);
     let mut values: Vec<_> = (0..size-1).step_by(step).collect();
     values.push(size - 1);
     values
 }
 
 fn build_mesh(heights: &[f32], width: usize, height: usize) -> Option<Scene> {
-    build_mesh_inner(heights,width,height,false)
+    build_mesh_inner(heights,width,height,false,1)
 }
 
-fn build_mesh_inner(heights: &[f32], width: usize, height: usize, partial: bool) -> Option<Scene> {
+fn build_mesh_inner(heights: &[f32], width: usize, height: usize, partial: bool, min_step: usize) -> Option<Scene> {
     if width < 2 || height < 2 || width > MAX_REGION || height > MAX_REGION
         || heights.len() != width.checked_mul(height)? || !heights.iter().copied().all(|h| valid_height(h) || partial && h.is_nan()) {
         return None;
@@ -53,8 +53,8 @@ fn build_mesh_inner(heights: &[f32], width: usize, height: usize, partial: bool)
     let min = heights.iter().copied().filter(|h|h.is_finite()).fold(f32::INFINITY, f32::min);
     let max = heights.iter().copied().filter(|h|h.is_finite()).fold(f32::NEG_INFINITY, f32::max);
     if !min.is_finite() || !max.is_finite() { return None; }
-    let xs = sample_axis(width);
-    let ys = sample_axis(height);
+    let xs = sample_axis(width,min_step);
+    let ys = sample_axis(height,min_step);
     let mut vertices = Vec::with_capacity((xs.len()-1)*(ys.len()-1)*6*6);
     let scale = (max-min).max(1.0);
     let sample = |x: usize,y: usize| heights[y*width+x];
@@ -215,10 +215,15 @@ pub extern "C" fn live_terrain_push(layer:u8)->usize {
 #[no_mangle]
 pub extern "C" fn live_terrain_received()->usize {LIVE.with(|s|s.borrow().received)}
 #[no_mangle]
-pub extern "C" fn live_terrain_rebuild()->usize {
+pub extern "C" fn live_terrain_rebuild()->usize { live_terrain_rebuild_lod(1) }
+
+/// Neighbor LOD uses the same decoded samples and preserves the region edges.
+#[no_mangle]
+pub extern "C" fn live_terrain_rebuild_lod(step:usize)->usize {
+    if !matches!(step,1|2|4|8|16){return 0;}
     let scene=LIVE.with(|s|{
         let s=s.borrow();
-        build_mesh_inner(&s.samples,s.width,s.height,true)
+        build_mesh_inner(&s.samples,s.width,s.height,true,step)
     });
     scene.map_or(0,replace)
 }
@@ -274,6 +279,18 @@ mod tests {
         assert_eq!(live_terrain_received(),256);
     }
     #[test]
+    fn neighbor_lod_reuses_real_decoded_samples() {
+        assert_eq!(live_terrain_begin(256,256),1);
+        let fixture=fixture_segment(0,0,20.);
+        let ptr=terrain_prepare_input(fixture.len());
+        unsafe { std::ptr::copy_nonoverlapping(fixture.as_ptr(),ptr,fixture.len()); }
+        assert_eq!(live_terrain_push(b'L'),1);
+        assert_eq!(live_terrain_rebuild_lod(4),3*3*6);
+        assert_eq!(live_terrain_received(),256);
+        assert_eq!(live_terrain_rebuild_lod(3),0);
+        assert_eq!(live_terrain_rebuild(),15*15*6);
+    }
+    #[test]
     fn input_is_bounded_and_invalid_import_keeps_current_scene() {
         let count=scene_load_fixture();
         assert!(count>0);
@@ -283,4 +300,5 @@ mod tests {
         assert_eq!(scene_vertex_count(),count);
     }
 }
+
 
