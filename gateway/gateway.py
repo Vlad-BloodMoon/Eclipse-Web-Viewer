@@ -4,6 +4,8 @@ import os, pathlib, secrets, socket, struct, sys, threading, time, urllib.error,
 import lludp as udp
 from relay import Admission
 from event_queue import EventQueue, RegionDiscovery
+from regions import Region
+from neighbor_circuits import NeighborCircuits
 from assets import Assets,AssetError,AssetBusy,AssetTimeout,CONCURRENT_ASSETS,RAW_CONCURRENT_ASSETS,warm_texture_decoder,texture_alpha,origin as cap_origin
 
 MAX_RESPONSE=2*1024*1024
@@ -117,7 +119,16 @@ def authenticate(config, data):
     except Exception: raise GatewayError('Grid returned missing or invalid circuit information.') from None
     if ip not in config.sim_ips or not any(lo<=port<=hi for lo,hi in config.port_ranges):
         raise GatewayError('Grid returned a simulator outside the configured IP/port allowlist. No UDP connection was made.')
-    return (ip,port), agent,session,code,width,height,Assets(config,result.get('seed_capability',''),agent)
+    assets=Assets(config,result.get('seed_capability',''),agent)
+    assets.root_region=None
+    try:
+        # OpenSim XML-RPC region_x/y are world meter coordinates, serialized
+        # as signed Int32. Preserve the underlying U32 when necessary.
+        x,y=result['region_x'],result['region_y']
+        if type(x) is not int or type(y) is not int or not -(1<<31)<=x<(1<<32) or not -(1<<31)<=y<(1<<32):raise ValueError()
+        assets.root_region=Region(((x&0xffffffff)<<32)|(y&0xffffffff),(ip,port),width,height)
+    except (KeyError,ValueError):pass # root login still works, no speculative neighbor offset
+    return (ip,port),agent,session,code,width,height,assets
 
 class Session:
     def __init__(self, info):
@@ -125,9 +136,11 @@ class Session:
         self.key=secrets.token_urlsafe(32)
         self.lock=threading.Lock();self.event_ready=threading.Condition(self.lock);self.poll_slot=threading.Lock(); self.events=collections.deque(); self.layers_dropped=0; self.event_bytes=0
         self.event_limit=4*1024*1024 if getattr(self.assets.config,'public_origin',None) else 32*1024*1024
+        self.neighbor_events=collections.deque();self.neighbor_bytes=0;self.neighbor_dropped=0;self.neighbor_limit=self.event_limit//2
         self.last_poll=time.monotonic(); self.stop=threading.Event()
         self.thread=None; self.closed=False
         self.discovery=RegionDiscovery(self.assets.config,self.agent,self.address)
+        self.neighbors=NeighborCircuits(self,getattr(self.assets,"root_region",None))
         self.eq=None; self.eq_state="unavailable"; self.eq_thread=None
         self.seq=0; self.pending={}; self.seen=collections.OrderedDict()
         self.started=time.monotonic(); self.last_rx=self.started; self.last_update=0.
@@ -140,9 +153,14 @@ class Session:
     def event(self,kind,**data):
         event=dict(type=kind,**data)
         # Conservative estimate includes base64 payloads; limit memory per session.
-        size=len(data['data'])+128 if kind in ('objects','terrain') else len(json.dumps(event,ensure_ascii=True))+64
+        size=len(data['data'])+192 if kind in ('objects','terrain','neighbor-objects','neighbor-terrain') else len(json.dumps(event,ensure_ascii=True))+64
         if size>self.event_limit:return
         with self.lock:
+            if kind.startswith('neighbor-'):
+                if size>self.neighbor_limit:return
+                while self.neighbor_events and (len(self.neighbor_events)>=MAX_EVENTS or self.neighbor_bytes+size>self.neighbor_limit):
+                    _,old_size=self.neighbor_events.popleft();self.neighbor_bytes-=old_size;self.neighbor_dropped+=1
+                self.neighbor_events.append((event,size));self.neighbor_bytes+=size;self.event_ready.notify_all();return
             while self.events and (len(self.events)>=MAX_EVENTS or self.event_bytes+size>self.event_limit):
                 _,old_size=self.events.popleft();self.event_bytes-=old_size;self.layers_dropped+=1
             self.events.append((event,size));self.event_bytes+=size;self.event_ready.notify_all()
@@ -150,11 +168,13 @@ class Session:
     def poll(self,wait=0):
         with self.event_ready:
             self.last_poll=time.monotonic()
-            if wait and not self.events and not self.closed:self.event_ready.wait_for(lambda:self.events or self.closed,timeout=wait)
+            if wait and not self.events and not self.neighbor_events and not self.closed:self.event_ready.wait_for(lambda:self.events or self.neighbor_events or self.closed,timeout=wait)
             events=[];total=0
             while self.events and len(events)<512 and (not events or total+self.events[0][1]<=1024*1024):
                 event,size=self.events.popleft();self.event_bytes-=size;total+=size;events.append(event)
-            return {'events':events,'closed':self.closed,'dropped':self.layers_dropped,'backlog':len(self.events),'cacheMisses':len(self.cache_misses),'regionDiscovery':{**self.discovery.snapshot(),'state':self.eq_state}}
+            while self.neighbor_events and len(events)<512 and (not events or total+self.neighbor_events[0][1]<=1024*1024):
+                event,size=self.neighbor_events.popleft();self.neighbor_bytes-=size;total+=size;events.append(event)
+            return {'events':events,'closed':self.closed,'dropped':self.layers_dropped,'backlog':len(self.events),'cacheMisses':len(self.cache_misses),'regionDiscovery':{**self.discovery.snapshot(),**self.neighbors.snapshot(),'state':self.eq_state,'neighborDropped':self.neighbor_dropped}}
 
     def send(self,msg,body,reliable=False,zero=False):
         self.seq=(self.seq+1)&0xffffffff
@@ -263,6 +283,7 @@ class Session:
                 with self.lock:
                     controls=self.controls if now<self.controls_until else 0
                     heading=self.heading; view=self.view
+                if self.arrived and view:self.neighbors.tick(now,view,heading)
                 changed=controls!=self.sent_controls
                 if self.handshake and (changed or self.followup or now-self.last_update>=(.15 if controls else 1.)):
                     self.send(udp.AGENT_UPDATE,udp.agent_update(self.agent,self.session,self.position,controls,heading,view),zero=True)
@@ -284,6 +305,7 @@ class Session:
         finally:
             self.stop.set()
             if self.eq: self.eq.close()
+            self.neighbors.close()
             try: self.send(udp.LOGOUT,self.agent.bytes+self.session.bytes,True)
             except OSError: pass
             self.sock.close()
