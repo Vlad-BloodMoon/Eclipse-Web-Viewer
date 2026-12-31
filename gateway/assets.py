@@ -229,7 +229,7 @@ class DiskCache:
 
 class Assets:
     def __init__(self,config,seed,agent=None):
-        self.config=config; self.seed=seed; self.caps={}; self.ready=False; self.lock=threading.Lock()
+        self.config=config; self.seed=seed; self.caps={}; self.region_caps={}; self.ready=False; self.lock=threading.Lock()
         self.slots=threading.BoundedSemaphore(RAW_CONCURRENT_ASSETS if getattr(config,"raw_textures",False) else CONCURRENT_ASSETS); self.cache=collections.OrderedDict(); self.bytes=0
         self.disk=DiskCache(config.asset_cache,config.login_uri+"|"+str(agent)) if agent and getattr(config,"asset_cache",None) else None
         self.disk_hits=0; self.downloads=0; self.transfer_seconds=0.; self.decode_seconds=0.; self.download_bytes=0; self.attempts=0; self.fetch_errors=0; self.decode_count=0; self.decoding=0; self.busy=0; self.error_types=collections.Counter();self.fallback_attempts=0;self.fallback_recovered=0
@@ -261,22 +261,39 @@ class Assets:
             except Exception: pass
         return None
 
-    def get(self,kind,id):
+    def set_region_caps(self,key,caps):
+        with self.lock:
+            self.region_caps[key]=None if caps is None else dict(caps)
+
+    def remove_region_caps(self,key):
+        with self.lock:self.region_caps.pop(key,None)
+
+    def get(self,kind,id,region=None):
         if kind not in ('texture','data','mesh','sculpt','legacy','pbr'): raise AssetError('Unknown asset type.')
         ident=uuid.UUID(id)
         if not ident.int: raise AssetError('Null asset ID.')
         key=(kind,ident.hex)
         raw_mode=getattr(self.config,'raw_textures',False)
         with self.lock:
+            if region is not None and region not in self.region_caps:raise AssetError('Unknown active region.')
             if key in self.cache:
                 self.cache.move_to_end(key); return self.cache[key]
             if not self.ready: raise AssetError('CAPS not ready.')
-            if kind=='legacy': cap=self.caps.get('RenderMaterials')
-            elif kind=='pbr': cap=self.caps.get('ViewerAsset')
-            else: cap=(self.caps.get('GetTexture') if kind in ('texture','sculpt','data') else self.caps.get('GetMesh2') or self.caps.get('GetMesh')) or self.caps.get('ViewerAsset')
-            alternate=self.caps.get('ViewerAsset') if kind in ('texture','sculpt','mesh','data') else None
-        if alternate==cap: alternate=None
-        if not cap: raise AssetError('Grid did not grant this asset capability.')
+            route_sets=[self.caps]
+            if region is not None:
+                child=self.region_caps[region]
+                if child is None:raise AssetBusy('Region capabilities pending.')
+                route_sets.insert(0,child)
+            routes=[]
+            for caps in route_sets:
+                if kind=='legacy': candidates=[caps.get('RenderMaterials')]
+                elif kind=='pbr': candidates=[caps.get('ViewerAsset')]
+                else:
+                    primary=caps.get('GetTexture') if kind in ('texture','sculpt','data') else caps.get('GetMesh2') or caps.get('GetMesh')
+                    candidates=[primary,caps.get('ViewerAsset')]
+                for endpoint in candidates:
+                    if endpoint and endpoint not in routes:routes.append(endpoint)
+        if not routes: raise AssetError('Grid did not grant this asset capability.')
         cached=self.disk.get(*key) if self.disk else None
         if cached is not None:
             with self.lock: self.disk_hits+=1
@@ -288,27 +305,31 @@ class Assets:
         if global_slots and not global_slots.acquire(blocking=False):
             self.slots.release();raise AssetBusy('Relay asset loader busy.')
         try:
+            start=time.monotonic()
             def download(endpoint):
+                remaining=12-(time.monotonic()-start)
+                if remaining<=0:raise AssetTimeout('Asset route deadline exceeded.')
                 if kind=='legacy':
-                    with self.lock: self.attempts+=1
-                    return material_response(bounded_asset_get(self.config,endpoint,limit=MAX_MATERIAL,body=material_request(ident)))
+                    with self.lock:self.attempts+=1
+                    return material_response(bounded_asset_get(self.config,endpoint,deadline=remaining,limit=MAX_MATERIAL,body=material_request(ident)))
                 url=urllib.parse.urlsplit(endpoint)
                 query=urllib.parse.parse_qsl(url.query,keep_blank_values=True)
                 query.append(('material_id' if kind=='pbr' else 'texture_id' if kind in ('texture','sculpt','data') else 'mesh_id',str(ident)))
                 target=urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
-                with self.lock: self.attempts+=1
-                return bounded_asset_get(self.config,target,limit=MAX_MATERIAL) if kind=='pbr' else bounded_asset_get(self.config,target)
-            start=time.monotonic()
-            try:
-                raw=download(cap)
-            except urllib.error.HTTPError as exc:
-                if exc.code!=404 or not alternate: raise
-                # A separately advertised ViewerAsset route may differ from
-                # GetTexture/GetMesh2. Do not retry denied or missing routes
-                # indefinitely; preserve the same allowlist and concurrency.
-                with self.lock: self.fallback_attempts+=1
-                raw=download(alternate)
-                with self.lock: self.fallback_recovered+=1
+                with self.lock:self.attempts+=1
+                return bounded_asset_get(self.config,target,deadline=remaining,limit=MAX_MATERIAL if kind=='pbr' else MAX_ASSET)
+            for i,endpoint in enumerate(routes):
+                # Only a missing asset permits another granted route; denials,
+                # timeouts, redirects and invalid responses never fall through.
+                if i:
+                    with self.lock:self.fallback_attempts+=1
+                try:raw=download(endpoint)
+                except urllib.error.HTTPError as exc:
+                    if exc.code!=404 or i==len(routes)-1:raise
+                else:
+                    if i:
+                        with self.lock:self.fallback_recovered+=1
+                    break
             transferred=time.monotonic()
             with self.lock:
                 self.downloads+=1; self.transfer_seconds+=transferred-start; self.download_bytes+=len(raw); self.decoding+=int(not raw_mode and kind in ('texture','sculpt','data'))
