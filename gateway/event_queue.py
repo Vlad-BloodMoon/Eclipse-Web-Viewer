@@ -137,6 +137,10 @@ class RegionDiscovery:
         with self.lock:
             return self.snapshot_unlocked()
 
+    def correlated(self):
+        with self.lock:
+            return tuple(self.seeds.values())
+
 
 class EventQueue:
     def __init__(self, config, url, stop, consume, status):
